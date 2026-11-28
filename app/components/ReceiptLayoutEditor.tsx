@@ -599,7 +599,7 @@ export function ReceiptLayoutEditor({
               {rendered.error}
             </div>
           )}
-          <ReceiptLayoutPreview html={previewHtml} widthPx={paperWidthPx(layout.paperWidthMm)} viewportPx={geometry.viewportPx ?? previewViewportPx(layout)} horizontalScale={geometry.horizontalScale} refreshKey={active} />
+          <ReceiptLayoutPreview html={previewHtml} widthPx={paperWidthPx(layout.paperWidthMm)} viewportPx={geometry.viewportPx ?? previewViewportPx(layout)} horizontalScale={geometry.horizontalScale} refreshKey={active} paperWidthMm={layout.paperWidthMm} />
         </div>
       </div>
     </div>
