@@ -1298,7 +1298,7 @@ export function OrderProductList({ conds, onBack, onAfterConfirm, setHeader, set
                 commandFor={CONFIRM_RESET_MODAL_ID}
                 onClick={() => {}}
               >
-                やめる
+                キャンセル
               </s-button>
             </s-box>
           </s-stack>
@@ -1348,7 +1348,7 @@ export function OrderProductList({ conds, onBack, onAfterConfirm, setHeader, set
                 // 何も実行せずにモーダルを閉じる
               }}
             >
-              やめる
+              キャンセル
             </s-button>
           </s-box>
         </s-box>
