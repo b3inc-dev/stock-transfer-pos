@@ -39,7 +39,7 @@ export function ReceiptEditor({ initial }: { initial: ReturnType<typeof useLoade
       <SaveBar status={result?.ok ? result.saved : undefined} failed={!busy && result?.ok === false} onDiscard={discard} />
       <fieldset disabled={busy} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
         <SectionTabs label="編集するレシート" items={initial.tabs} selected={tab} onSelect={setTab} disabled={busy} />
-        <p className="Admin-note">左側でブロック・書式・Liquidコードを編集し、右側で印刷と同じ処理のプレビューを確認できます。タブを切り替えても未保存の編集は残ります。</p>
+        <p className="Admin-note">左で編集すると、右のプレビュー（印字と同じ作り）にすぐ出ます。タブを切り替えても、保存前の変更は残ります。</p>
         {settings.reservation && (tab === "customer" || tab === "store") ? <AdminBlock title="取置の発行設定" description="お客様控えは店頭での登録後、店舗控えは詳細画面から印刷します。">
           <label className="Admin-control"><input type="checkbox" checked={settings.reservation.customerCopy} onChange={event => setSettings(previous => ({ ...previous, reservation: { ...previous.reservation!, customerCopy: event.target.checked } }))} />お客様控えを発行</label>
           <label className="Admin-control"><input type="checkbox" checked={settings.reservation.storeCopy} onChange={event => setSettings(previous => ({ ...previous, reservation: { ...previous.reservation!, storeCopy: event.target.checked } }))} />店舗控えを発行</label>
@@ -48,7 +48,7 @@ export function ReceiptEditor({ initial }: { initial: ReturnType<typeof useLoade
         {settings.outbound && tab === "outbound_request" ? <AdminBlock title="出庫依頼書の印刷設定" description="保存済みの依頼内容を、POSの詳細画面から印刷します。">
           <label className="Admin-control">プリンター補正<select className="Admin-select" value={settings.outbound.printerProfile} onChange={event => setSettings(previous => ({ ...previous, outbound: { ...previous.outbound!, printerProfile: event.target.value as ReceiptPrinterProfile } }))}>{PRINTER_PROFILE_OPTIONS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>
         </AdminBlock> : null}
-        <p className="Admin-note">用紙別に58mm・80mmの書式を保存できます。必須の商品・数量と伝票情報は印字されます。紙送りや機器補正は実際のプリンターで確認してください。</p>
+        <p className="Admin-note">58mm と 80mm で別々の書式を保存できます。商品・数量と伝票の情報は、いつも印字されます。</p>
         {settings.reservation && editorInitial.reservation ? (["customer", "store"] as const).map(copy => <div key={copy} hidden={tab !== copy}>
           <ReceiptLayoutEditor kind="reservation" initial={editorInitial.reservation![copy]} active={tab === copy} printerProfile={settings.reservation!.printerProfile} sampleData={reservationSampleData(copy)} onLayoutChange={layout => setSettings(previous => ({ ...previous, reservation: { ...previous.reservation!, [copy]: layout } }))} />
         </div>) : null}
