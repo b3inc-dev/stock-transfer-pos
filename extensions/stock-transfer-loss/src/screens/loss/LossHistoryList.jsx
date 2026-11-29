@@ -482,7 +482,7 @@ export function LossHistoryList({ onBack, locations: locationsProp = [], setLoca
             <s-stack direction="inline" gap="base" alignItems="center" justifyContent="end" style={{ flexShrink: 0 }}>
               {typeof onToggleLiteMode === "function" ? (
                 <s-button
-                  kind="secondary"
+                  variant="secondary"
                   tone={liteMode ? "critical" : undefined}
                   onClick={onToggleLiteMode}
                   style={{ paddingInline: 8, whiteSpace: "nowrap" }}
@@ -527,7 +527,7 @@ export function LossHistoryList({ onBack, locations: locationsProp = [], setLoca
                     未読み込み一覧リストがあります。（過去分）
                   </s-text>
                   <s-button
-                    kind="secondary"
+                    variant="secondary"
                     onClick={() => loadMoreHistory()}
                     onPress={() => loadMoreHistory()}
                   >

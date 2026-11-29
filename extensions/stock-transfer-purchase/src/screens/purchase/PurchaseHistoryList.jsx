@@ -1281,7 +1281,7 @@ export function PurchaseHistoryList({
               >
                 {onToggleLiteMode ? (
                   <s-button
-                    kind="secondary"
+                    variant="secondary"
                     tone={liteMode ? "critical" : undefined}
                     onClick={onToggleLiteMode}
                     style={{ paddingInline: 8, whiteSpace: "nowrap" }}
@@ -1326,7 +1326,7 @@ export function PurchaseHistoryList({
                 disabled={readOnly || submitting}
               >
                 {query ? (
-                  <s-button slot="accessory" kind="secondary" tone="critical" onClick={() => setQuery("")} disabled={readOnly || submitting}>
+                  <s-button slot="accessory" variant="secondary" tone="critical" onClick={() => setQuery("")} disabled={readOnly || submitting}>
                     ✕
                   </s-button>
                 ) : null}
@@ -1387,7 +1387,7 @@ export function PurchaseHistoryList({
             style={{ width: "100%", flexWrap: "nowrap" }}
           >
             <s-box style={{ flex: "0 0 auto" }}>
-              <s-button kind="secondary" onClick={() => setSelectedEntryId("")} style={{ whiteSpace: "nowrap" }}>
+              <s-button variant="secondary" onClick={() => setSelectedEntryId("")} style={{ whiteSpace: "nowrap" }}>
                 戻る
               </s-button>
             </s-box>
@@ -1693,7 +1693,7 @@ export function PurchaseHistoryList({
                     <s-text tone="subdued" size="small">
                       未読み込み一覧リストがあります。（過去分）
                     </s-text>
-                    <s-button kind="secondary" onClick={loadMoreHistory} onPress={loadMoreHistory}>
+                    <s-button variant="secondary" onClick={loadMoreHistory} onPress={loadMoreHistory}>
                       読込
                     </s-button>
                   </s-stack>

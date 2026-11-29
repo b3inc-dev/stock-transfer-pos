@@ -468,7 +468,7 @@ export function InventoryCountConditions({
                   未読み込み一覧リストがあります。（過去分）
                 </s-text>
                 <s-button
-                  kind="secondary"
+                  variant="secondary"
                   onClick={() => loadMoreHistory()}
                   onPress={() => loadMoreHistory()}
                 >
@@ -620,7 +620,7 @@ export function InventoryCountConditions({
                         </s-clickable>
                         <s-box style={{ flex: "0 0 auto", flexShrink: 0 }}>
                           <s-button
-                            kind="secondary"
+                            variant="secondary"
                             size="small"
                             command="--show"
                             commandFor={PRODUCT_GROUP_MODE_SELECTION_MODAL_ID}

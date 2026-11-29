@@ -210,7 +210,7 @@ function Extension() {
 
   return (
     <s-page heading="仕入">
-      <s-button slot="secondary-actions" kind="secondary" onClick={handleCameraScanToggle}>
+      <s-button slot="secondary-actions" variant="secondary" onClick={handleCameraScanToggle}>
         {cameraScannerVisible ? "カメラを閉じる" : "カメラスキャン"}
       </s-button>
       <s-stack gap="none" blockSize="100%" inlineSize="100%" minBlockSize="0">
