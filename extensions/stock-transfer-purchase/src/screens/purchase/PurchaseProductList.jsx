@@ -1103,7 +1103,7 @@ export function PurchaseProductList({ conds, onBack, onAfterConfirm, setHeader, 
             {/* 右：画像表示とリセットを右寄せで並べる */}
             <s-stack direction="inline" gap="base" alignItems="center" justifyContent="end" style={{ flexShrink: 0 }}>
               <s-button
-                kind="secondary"
+                variant="secondary"
                 tone={liteMode ? "critical" : undefined}
                 onClick={handleToggleLiteMode}
                 style={{ paddingInline: 8, whiteSpace: "nowrap" }}
@@ -1111,7 +1111,7 @@ export function PurchaseProductList({ conds, onBack, onAfterConfirm, setHeader, 
                 {liteMode ? "画像OFF" : "画像ON"}
               </s-button>
               <s-button
-                kind="secondary"
+                variant="secondary"
                 tone="critical"
                 command="--show"
                 commandFor={CONFIRM_RESET_MODAL_ID}
@@ -1135,7 +1135,7 @@ export function PurchaseProductList({ conds, onBack, onAfterConfirm, setHeader, 
               onChange={(v) => setQuery(readTextLocal(v))}
             >
               {q ? (
-                <s-button slot="accessory" kind="secondary" tone="critical" {...bindPressLocal(closeSearchHardLocal)}>
+                <s-button slot="accessory" variant="secondary" tone="critical" {...bindPressLocal(closeSearchHardLocal)}>
                   ✕
                 </s-button>
               ) : null}
@@ -1542,14 +1542,14 @@ export function PurchaseProductList({ conds, onBack, onAfterConfirm, setHeader, 
             
             {hasMoreCandidates ? (
               <s-box padding="small">
-                <s-button kind="secondary" onClick={handleShowMoreCandidates} onPress={handleShowMoreCandidates}>
+                <s-button variant="secondary" onClick={handleShowMoreCandidates} onPress={handleShowMoreCandidates}>
                   さらに表示（残り {candidates.length - candidatesDisplayLimit}件）
                 </s-button>
               </s-box>
             ) : null}
             {searchPageInfo?.hasNextPage ? (
               <s-box padding="small">
-                <s-button kind="secondary" disabled={loadingMoreSearch} onClick={handleLoadMoreSearch} onPress={handleLoadMoreSearch}>
+                <s-button variant="secondary" disabled={loadingMoreSearch} onClick={handleLoadMoreSearch} onPress={handleLoadMoreSearch}>
                   {loadingMoreSearch ? "読込中..." : "さらに読み込む"}
                 </s-button>
               </s-box>
@@ -1571,7 +1571,7 @@ export function PurchaseProductList({ conds, onBack, onAfterConfirm, setHeader, 
                 未読み込み商品リストがあります。（要読込）
               </s-text>
               <s-button
-                kind="secondary"
+                variant="secondary"
                 onClick={() => {}}
                 onPress={() => {}}
                 disabled={true}

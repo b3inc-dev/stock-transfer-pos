@@ -439,7 +439,7 @@ export function LossConditions({ onBack, onStart, onOpenHistory, locations: loca
             {[...reasonOptions, ...(allowCustomReason ? [{ value: OTHER_VALUE, label: "その他" }] : [])].map((r) => (
               <s-button
                 key={r.value}
-                kind="secondary"
+                variant="secondary"
                 tone={reasonKey === r.value ? "success" : undefined}
                 onClick={() => {
                   setReasonKey(r.value);

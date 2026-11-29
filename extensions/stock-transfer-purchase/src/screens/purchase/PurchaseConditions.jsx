@@ -375,7 +375,7 @@ export function PurchaseConditions({
                     <s-text tone="subdued" size="small">ロケーションを選択してください。</s-text>
                   ) : null}
                 </s-box>
-                <s-button kind="secondary" onClick={() => setShowLocationPicker((v) => !v)}>
+                <s-button variant="secondary" onClick={() => setShowLocationPicker((v) => !v)}>
                   {showLocationPicker ? "閉じる" : "変更"}
                 </s-button>
               </s-stack>
@@ -425,7 +425,7 @@ export function PurchaseConditions({
                     </s-badge>
                   </s-stack>
                 </s-box>
-                <s-button kind="secondary" onClick={() => setShowSupplierPicker((v) => !v)}>
+                <s-button variant="secondary" onClick={() => setShowSupplierPicker((v) => !v)}>
                   {showSupplierPicker ? "閉じる" : "変更"}
                 </s-button>
               </s-stack>
@@ -464,7 +464,7 @@ export function PurchaseConditions({
                       {(settings?.purchase?.allowCustomSupplier ?? true) && (
                         <>
                           <s-button
-                            kind="secondary"
+                            variant="secondary"
                             tone={!supplierId ? "success" : undefined}
                             onClick={() => {
                               setSupplierId("");

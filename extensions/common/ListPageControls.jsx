@@ -19,7 +19,7 @@ export function ListPageControls({ pageInfo, onPageChange, modern = false, disab
         {rangeStart}–{rangeEnd} / 全{total}件
       </s-text>
       <s-button
-        kind="secondary"
+        variant="secondary"
         size="slim"
         disabled={currentPage <= 1}
         onClick={goPrev}
@@ -28,7 +28,7 @@ export function ListPageControls({ pageInfo, onPageChange, modern = false, disab
         前へ
       </s-button>
       <s-button
-        kind="secondary"
+        variant="secondary"
         size="slim"
         disabled={currentPage >= totalPages}
         onClick={goNext}

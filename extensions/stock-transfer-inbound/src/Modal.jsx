@@ -392,7 +392,7 @@ function InboundConditions({
             <s-box padding="none" style={{ paddingBlock: "4px", paddingInline: "16px" }}>
               <s-stack direction="inline" justifyContent="space-between" alignItems="center" gap="base">
                 <s-text tone="subdued" size="small">未読み込み一覧リストがあります。（過去分）</s-text>
-                <s-button kind="secondary" onClick={loadMoreTransfers_} onPress={loadMoreTransfers_} disabled={loadingMore}>
+                <s-button variant="secondary" onClick={loadMoreTransfers_} onPress={loadMoreTransfers_} disabled={loadingMore}>
                   {loadingMore ? "読込中..." : "読込"}
                 </s-button>
               </s-stack>
@@ -485,7 +485,7 @@ function InboundConditions({
                         {/* 右端：「リスト」ボタン（右固定・縮まない） */}
                         <s-box style={{ flex: "0 0 auto", flexShrink: 0 }}>
                           <s-button
-                            kind="secondary"
+                            variant="secondary"
                             size="small"
                             command="--show"
                             commandFor={SHIPMENT_MODE_SELECTION_MODAL_ID}
@@ -808,7 +808,7 @@ function Extension() {
   };
   return (
     <s-page heading="入庫">
-      <s-button slot="secondary-actions" kind="secondary" onClick={handleCameraScanToggle}>
+      <s-button slot="secondary-actions" variant="secondary" onClick={handleCameraScanToggle}>
         {cameraScannerVisible ? "カメラを閉じる" : "カメラスキャン"}
       </s-button>
       <s-stack gap="none" blockSize="100%" inlineSize="100%" minBlockSize="0">

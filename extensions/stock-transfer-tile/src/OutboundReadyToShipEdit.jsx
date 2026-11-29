@@ -199,7 +199,7 @@ export default function OutboundReadyToShipEdit({
             >
               {submittingId === draftShipments[0].id ? "確定中..." : "この配送を確定"}
             </s-button>
-            <s-button kind="secondary" onClick={handleAddShipment}>
+            <s-button variant="secondary" onClick={handleAddShipment}>
               配送を追加
             </s-button>
           </s-stack>
@@ -220,7 +220,7 @@ export default function OutboundReadyToShipEdit({
                 </s-stack>
               </s-box>
             ))}
-            <s-button kind="secondary" onClick={handleAddShipment}>
+            <s-button variant="secondary" onClick={handleAddShipment}>
               配送を追加
             </s-button>
           </>

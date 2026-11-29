@@ -373,7 +373,7 @@ export function OrderConditions({
                   </s-stack>
                 </s-box>
                 <s-button
-                  kind="secondary"
+                  variant="secondary"
                   onClick={() => {
                     setShowDestinationPicker(!showDestinationPicker);
                     if (showDestinationPicker) {
@@ -422,7 +422,7 @@ export function OrderConditions({
                       {(settings?.purchase?.allowCustomSupplier ?? true) && (
                         <>
                           <s-button
-                            kind="secondary"
+                            variant="secondary"
                             tone={showDestinationCustomInput ? "info" : undefined}
                             onClick={() => {
                               setShowDestinationCustomInput(!showDestinationCustomInput);
@@ -485,7 +485,7 @@ export function OrderConditions({
                     return (
                       <s-button
                         key={d}
-                        kind="secondary"
+                        variant="secondary"
                         onClick={() => {
                           try {
                             const baseStr = date;
@@ -518,7 +518,7 @@ export function OrderConditions({
                     );
                   })}
                   <s-button
-                    kind="secondary"
+                    variant="secondary"
                     onClick={() => setDesiredDeliveryDate("")}
                   >
                     クリア
