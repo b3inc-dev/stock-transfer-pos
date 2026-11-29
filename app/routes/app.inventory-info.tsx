@@ -18,6 +18,7 @@ import {
   saveSnapshotsForDate,
 } from "../utils/inventory-snapshot";
 import { adminPlanRedirect } from "../utils/plan-gate.server";
+import { StatusBanner } from "../components/admin-ui";
 
 // 型の再エクスポート（他ルートで参照している場合に備える）
 export type { DailyInventorySnapshot, InventorySnapshotsData };
@@ -698,6 +699,8 @@ export default function InventoryInfoPage() {
     changeHistoryFilters?.startDate || defaultStartDate
   );
   const [changeHistoryCsvExporting, setChangeHistoryCsvExporting] = useState(false);
+  // 画面のお知らせ（ブラウザの alert をやめ、画面の上に1つだけ出す。UI ルール 5章）
+  const [notice, setNotice] = useState<{ tone: "warning" | "critical"; heading: string; body?: string } | null>(null);
   const [changeHistoryEndDate, setChangeHistoryEndDate] = useState(
     changeHistoryFilters?.endDate || defaultEndDate
   );
@@ -1003,6 +1006,11 @@ export default function InventoryInfoPage() {
       <s-scroll-box padding="base">
         {/* @ts-expect-error s-stack は App Bridge の Web コンポーネント */}
         <s-stack gap="base">
+          {notice ? (
+            <StatusBanner tone={notice.tone} heading={notice.heading} dismissible>
+              {notice.body}
+            </StatusBanner>
+          ) : null}
           {/* 上部タブナビゲーション（設定画面と同様のスタイル） */}
           {/* @ts-expect-error s-box は App Bridge の Web コンポーネント */}
           <s-box padding="none">
@@ -1209,7 +1217,7 @@ export default function InventoryInfoPage() {
                           }}
                         >
                           <input type="checkbox" checked={locationFilters.size === 0} readOnly style={{ width: "16px", height: "16px", flexShrink: 0 }} />
-                          <span style={{ fontWeight: locationFilters.size === 0 ? 600 : 500 }}>全て</span>
+                          <span style={{ fontWeight: locationFilters.size === 0 ? 600 : 500 }}>すべて</span>
                         </div>
                         {locations.map((loc) => {
                           const isSelected = locationFilters.has(loc.id);
@@ -1773,7 +1781,7 @@ export default function InventoryInfoPage() {
                               }}
                             >
                               <input type="checkbox" checked={changeHistoryLocationFilters.size === 0} readOnly style={{ width: "16px", height: "16px", flexShrink: 0 }} />
-                              <span style={{ fontWeight: changeHistoryLocationFilters.size === 0 ? 600 : 500 }}>全て</span>
+                              <span style={{ fontWeight: changeHistoryLocationFilters.size === 0 ? 600 : 500 }}>すべて</span>
                             </div>
                             {locations.map((location) => {
                               const isSelected = changeHistoryLocationFilters.has(location.id);
@@ -2009,7 +2017,7 @@ export default function InventoryInfoPage() {
                               }}
                             >
                               <input type="checkbox" checked={changeHistoryActivityTypes.size === 0} readOnly style={{ width: "16px", height: "16px", flexShrink: 0 }} />
-                              <span style={{ fontWeight: changeHistoryActivityTypes.size === 0 ? 600 : 500 }}>全て</span>
+                              <span style={{ fontWeight: changeHistoryActivityTypes.size === 0 ? 600 : 500 }}>すべて</span>
                             </div>
                             {[
                               { value: "inbound_transfer", label: "入庫" },
@@ -2211,11 +2219,11 @@ export default function InventoryInfoPage() {
                                       } else {
                                         const text = await res.text();
                                         const errMsg = text.includes("CSV出力エラー") || text.includes("<!DOCTYPE") ? (text.match(/<p[^>]*>([^<]+)</)?.[1] || "CSVの出力に失敗しました。") : text.slice(0, 200);
-                                        alert(errMsg);
+                                        setNotice({ tone: "critical", heading: "CSVを出力できませんでした", body: errMsg === "CSVの出力に失敗しました。" ? "少し待ってから、もう一度お試しください。" : errMsg });
                                       }
                                     } catch (e) {
                                       console.error("[inventory-info] CSV export fetch failed:", e);
-                                      alert("CSVの出力に失敗しました。");
+                                      setNotice({ tone: "critical", heading: "CSVを出力できませんでした", body: "通信が切れた可能性があります。少し待ってから、もう一度お試しください。" });
                                     } finally {
                                       setChangeHistoryCsvExporting(false);
                                     }

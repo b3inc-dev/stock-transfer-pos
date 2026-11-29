@@ -8,7 +8,7 @@ import { getDateInShopTimezone } from "../utils/timezone";
 import type { LocationNode, TransferLineItem, GroupedLineItemsEntry, TransferHistory } from "../types";
 import { buildTransferSearch, changeHistoryCriteria, resetHistoryPage, TRANSFER_STATUSES, type HistoryFilter } from "../utils/transfer-history-filters";
 import { adminPlanRedirect } from "../utils/plan-gate.server";
-import { StateBadge } from "../components/admin-ui";
+import { StateBadge, StatusBanner } from "../components/admin-ui";
 import { TRANSFER_STATUS_LABEL, transferStatusLabel, transferStatusTone } from "../utils/transfer-status";
 
 type TransferEndpoint = { name?: string; location?: LocationNode | null };
@@ -842,6 +842,10 @@ export default function HistoryPage() {
   const [modalLineItems, setModalLineItems] = useState<TransferLineItem[]>([]);
   const [modalGroupedLineItems, setModalGroupedLineItems] = useState<GroupedLineItemsEntry[]>([]);
 
+  // 画面のお知らせ（ブラウザの alert をやめ、画面の上に1つだけ出す。UI ルール 5章）
+  const [notice, setNotice] = useState<{ tone: "warning" | "critical"; heading: string; body?: string } | null>(null);
+  const [itemsError, setItemsError] = useState("");
+
   // CSV出力処理中状態
   const [csvExporting, setCsvExporting] = useState(false);
   const [csvExportProgress, setCsvExportProgress] = useState({ current: 0, total: 0 });
@@ -849,7 +853,7 @@ export default function HistoryPage() {
   // CSV出力（商品明細まで含める）
   const exportCSV = async () => {
     if (selectedIds.size === 0) {
-      alert("CSV出力する履歴を選択してください");
+      setNotice({ tone: "warning", heading: "CSV出力する履歴を選んでください" });
       return;
     }
 
@@ -862,7 +866,7 @@ export default function HistoryPage() {
     const estimatedMaxItems = selectedHistories.length * MAX_ITEMS_PER_HISTORY;
     
     if (estimatedMaxItems > WARNING_THRESHOLD) {
-      alert(`ダウンロード最大数を越えていますので、フィルターなどで再調整してください。\n\n選択された履歴数: ${selectedHistories.length}件\n推定される最大商品数: 約${estimatedMaxItems.toLocaleString()}商品`);
+      setNotice({ tone: "warning", heading: "一度に出力できる数を超えています", body: `絞り込みで履歴を減らしてください。選んだ履歴: ${selectedHistories.length}件、商品は最大で約${estimatedMaxItems.toLocaleString()}件です。` });
       return;
     }
 
@@ -1029,7 +1033,7 @@ export default function HistoryPage() {
       link.click();
       URL.revokeObjectURL(url);
     } catch (error) {
-      alert(`CSV出力中にエラーが発生しました: ${error instanceof Error ? error.message : String(error)}`);
+      setNotice({ tone: "critical", heading: "CSVを出力できませんでした", body: error instanceof Error ? error.message : String(error) });
     } finally {
       // 処理完了：モーダルを閉じる
       setCsvExporting(false);
@@ -1064,6 +1068,7 @@ export default function HistoryPage() {
     setModalHistory(history);
     setModalOpen(true);
     setModalLineItems([]);
+    setItemsError("");
 
     const historyId = history.id;
 
@@ -1077,7 +1082,7 @@ export default function HistoryPage() {
   useEffect(() => {
     if (fetcher.data && modalHistory) {
       if ('error' in fetcher.data) {
-        alert(`商品リストの取得に失敗しました: ${fetcher.data.error}`);
+        setItemsError(String(fetcher.data.error));
         setModalLineItems([]);
         setModalGroupedLineItems([]);
       } else if ('lineItems' in fetcher.data) {
@@ -1136,7 +1141,7 @@ export default function HistoryPage() {
   // モーダル内の商品リストをCSV出力
   const exportModalCSV = () => {
     if (!modalHistory || modalLineItems.length === 0) {
-      alert("商品リストがありません");
+      setNotice({ tone: "warning", heading: "出力する商品がありません" });
       return;
     }
 
@@ -1198,6 +1203,11 @@ export default function HistoryPage() {
     <s-page heading="入出庫履歴">
       <s-scroll-box padding="base">
         <s-stack gap="base">
+          {notice ? (
+            <StatusBanner tone={notice.tone} heading={notice.heading} dismissible>
+              {notice.body}
+            </StatusBanner>
+          ) : null}
             <s-box padding="base">
               <div style={{ display: "flex", gap: "24px", alignItems: "flex-start", flexWrap: "wrap" }}>
                 {/* 左：タイトル＋説明 ＋ フィルター（カード内を白背景に） */}
@@ -1238,7 +1248,7 @@ export default function HistoryPage() {
                         <div style={{ maxHeight: "160px", overflowY: "auto", border: "1px solid #e1e3e5", borderRadius: "8px", padding: "6px" }}>
                           <div onClick={() => toggleFilter("origin")} style={{ padding: "10px 12px", borderRadius: "6px", cursor: "pointer", backgroundColor: outboundLocationFilters.size === 0 ? "#eff6ff" : "transparent", border: outboundLocationFilters.size === 0 ? "1px solid #2563eb" : "1px solid transparent", display: "flex", alignItems: "center", gap: "8px" }}>
                             <input type="checkbox" checked={outboundLocationFilters.size === 0} readOnly style={{ width: "16px", height: "16px", flexShrink: 0 }} />
-                            <span style={{ fontWeight: outboundLocationFilters.size === 0 ? 600 : 500 }}>全て</span>
+                            <span style={{ fontWeight: outboundLocationFilters.size === 0 ? 600 : 500 }}>すべて</span>
                           </div>
                           {locations.map((loc) => {
                             const locationId = loc.id.split("/").pop()!;
@@ -1282,7 +1292,7 @@ export default function HistoryPage() {
                         <div style={{ maxHeight: "160px", overflowY: "auto", border: "1px solid #e1e3e5", borderRadius: "8px", padding: "6px" }}>
                           <div onClick={() => toggleFilter("destination")} style={{ padding: "10px 12px", borderRadius: "6px", cursor: "pointer", backgroundColor: inboundLocationFilters.size === 0 ? "#eff6ff" : "transparent", border: inboundLocationFilters.size === 0 ? "1px solid #2563eb" : "1px solid transparent", display: "flex", alignItems: "center", gap: "8px" }}>
                             <input type="checkbox" checked={inboundLocationFilters.size === 0} readOnly style={{ width: "16px", height: "16px", flexShrink: 0 }} />
-                            <span style={{ fontWeight: inboundLocationFilters.size === 0 ? 600 : 500 }}>全て</span>
+                            <span style={{ fontWeight: inboundLocationFilters.size === 0 ? 600 : 500 }}>すべて</span>
                           </div>
                           {locations.map((loc) => {
                             const locationId = loc.id.split("/").pop()!;
@@ -1299,7 +1309,7 @@ export default function HistoryPage() {
                         <div style={{ maxHeight: "160px", overflowY: "auto", border: "1px solid #e1e3e5", borderRadius: "8px", padding: "6px" }}>
                           <div onClick={() => toggleFilter("status")} style={{ padding: "10px 12px", borderRadius: "6px", cursor: "pointer", backgroundColor: statusFilters.size === 0 ? "#eff6ff" : "transparent", border: statusFilters.size === 0 ? "1px solid #2563eb" : "1px solid transparent", display: "flex", alignItems: "center", gap: "8px" }}>
                             <input type="checkbox" checked={statusFilters.size === 0} readOnly style={{ width: "16px", height: "16px", flexShrink: 0 }} />
-                            <span style={{ fontWeight: statusFilters.size === 0 ? 600 : 500 }}>全て</span>
+                            <span style={{ fontWeight: statusFilters.size === 0 ? 600 : 500 }}>すべて</span>
                           </div>
                           {TRANSFER_STATUSES.map((status) => {
                             const statusLabel = STATUS_LABEL[status] || status;
@@ -1653,7 +1663,7 @@ export default function HistoryPage() {
 
             {fetcher.state === "submitting" || fetcher.state === "loading" ? (
               <div style={{ padding: "24px", textAlign: "center" }}>
-                <div>商品リストを取得中...</div>
+                <div role="status">読み込んでいます。</div>
               </div>
             ) : modalGroupedLineItems.length > 0 || modalLineItems.length > 0 ? (
               <div>
@@ -1814,39 +1824,17 @@ export default function HistoryPage() {
               </div>
             ) : (
               <div style={{ padding: "24px", textAlign: "center", color: "#666" }}>
-                商品リストがありません
+                {itemsError ? <span role="alert" style={{ color: "#8e1f0b" }}>商品リストを読み込めませんでした。{itemsError}</span> : "商品リストがありません"}
               </div>
             )}
 
             <div style={{ marginTop: "16px", display: "flex", justifyContent: "flex-end", gap: "8px" }}>
               {modalLineItems.length > 0 && (
-                <button
-                  onClick={exportModalCSV}
-                  style={{
-                    padding: "8px 16px",
-                    backgroundColor: "#007bff",
-                    color: "white",
-                    border: "none",
-                    borderRadius: "4px",
-                    cursor: "pointer",
-                    fontSize: "14px",
-                  }}
-                >
+                <button type="button" className="Admin-primary" onClick={exportModalCSV}>
                   CSV出力
                 </button>
               )}
-              <button
-                onClick={closeLineItemsModal}
-                style={{
-                  padding: "8px 16px",
-                  backgroundColor: "#6c757d",
-                  color: "white",
-                  border: "none",
-                  borderRadius: "4px",
-                  cursor: "pointer",
-                  fontSize: "14px",
-                }}
-              >
+              <button type="button" className="Admin-secondary" onClick={closeLineItemsModal}>
                 閉じる
               </button>
             </div>
