@@ -52,7 +52,7 @@ POS の全タイルで共通に合わない所:
 | タイル（拡張） | 画面 | 合わない所 | ほかの PR と重なる | 直した PR |
 |---|---|---|---|---|
 | 出庫 / 処理・履歴（`stock-transfer-tile`） | 条件・商品リスト・確定・履歴・配送の編集（`ModalOutbound.jsx` 1 ファイル 11,693 行） | 上の共通のもの。「に戻る」1 か所（コメント） | #109・#112・#114（同じファイル） | |
-| 入庫 / 処理・履歴（`stock-transfer-inbound`） | 出庫の選択・入庫の一覧・受け取り | 上の共通のもの。`alert()` 1 か所 | #112（`InboundListScreen.jsx`） | |
+| 入庫 / 処理・履歴（`stock-transfer-inbound`） | 出庫の選択・入庫の一覧・受け取り | 上の共通のもの | #112（`InboundListScreen.jsx`） | |
 | ロス / 登録・履歴（`stock-transfer-loss`） | 条件・商品リスト・履歴・キャンセルの確認 | 上の共通のもの。確認の見出し「ロスをキャンセルしますか？」「ロスを確定しますか？」「商品リストをリセットしますか？」 | #109（`lossApi.js` だけ） | |
 | 調整 / 登録・履歴（`stock-transfer-adjustment`） | 条件・商品リスト・履歴 | 上の共通のもの | #109（`adjustmentApi.js` だけ） | |
 | 発注 / 登録・履歴（`stock-transfer-order`） | 条件・商品リスト・履歴 | 上の共通のもの | #109（`orderApi.js` だけ） | |
