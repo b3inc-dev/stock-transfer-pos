@@ -684,7 +684,7 @@ export function OrderHistoryList({
     return (
       <>
         {/* ✅ キャンセル確認モーダル（発注用） */}
-        <s-modal id={CANCEL_CONFIRM_MODAL_ID} heading="発注をキャンセルしますか？">
+        <s-modal id={CANCEL_CONFIRM_MODAL_ID} heading="発注の取り消し">
           <s-box padding="base" paddingBlockEnd="none">
             <s-stack gap="base">
               <s-text tone="subdued">
@@ -700,7 +700,7 @@ export function OrderHistoryList({
                     cancelConfirmEntryRef.current = null;
                   }}
                 >
-                  戻る
+                  キャンセル
                 </s-button>
               </s-box>
             </s-stack>
@@ -718,7 +718,7 @@ export function OrderHistoryList({
               }
             }}
           >
-            {cancelling ? "処理中..." : "キャンセルする"}
+            {cancelling ? "処理中..." : "取り消す"}
           </s-button>
         </s-modal>
 

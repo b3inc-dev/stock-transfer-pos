@@ -480,14 +480,14 @@ export function ReservationModal({ fromProduct = false, initialProduct = null })
       {notice ? <s-text tone="critical">{notice}</s-text> : null}
       {canAddToCart ? <s-text>追加後はPOSのカートでお会計してください。</s-text> : null}
       <s-stack direction="inline" justifyContent="space-between" alignItems="center" gap="base">
-        {screen === "create" ? null : screen === "detail" && detail?.endedAt ? <s-box /> : <s-button variant="secondary" onClick={goBack} disabled={busy}>{screen === "cancel" ? "やめる" : "戻る"}</s-button>}
+        {screen === "create" ? null : screen === "detail" && detail?.endedAt ? <s-box /> : <s-button variant="secondary" onClick={goBack} disabled={busy}>{screen === "cancel" ? "キャンセル" : "戻る"}</s-button>}
         {screen === "create" ? <s-button disabled={busy} onClick={() => { setScreen("list"); setDetail(null); setError(""); }}>履歴一覧</s-button> : screen === "detail" && receiptOptions?.storeCopy && ["held", "checkout", "sold", "cancelled"].includes(detail?.status) ? <s-button disabled={busy} onClick={() => run(async () => { const result = await printReservation(detail, "store"); shopify.toast.show(result.message); })}>店舗控えを印刷</s-button> : screen === "products" ? null : screen === "list" && (error || slow) ? <s-button disabled={busy} onClick={() => run(refresh)}>再読み込み</s-button> : <s-box />}
         {screen === "products" ? <s-text>明細 {draft.lines.length} / 合計 {draft.lines.reduce((sum, line) => sum + line.quantity, 0)}</s-text> : null}
         {primary || <s-box />}
       </s-stack>
     </s-stack></s-box>
     </s-stack>
-    <s-modal id="reservation-register-confirm" heading="取置を確定しますか？" ref={confirmRegistrationRef}>
+    <s-modal id="reservation-register-confirm" heading="取置を確定" ref={confirmRegistrationRef}>
       <s-box padding="base"><s-stack gap="base">
         <s-text type="small" color="subdued">表示した商品の在庫を確保して、取置を登録します。</s-text>
         <s-text type="strong">{customerId ? selectedCustomer?.name || "POSで選択したお客様" : draft.name}</s-text>
@@ -495,7 +495,7 @@ export function ReservationModal({ fromProduct = false, initialProduct = null })
         {customerId && draft.saveCustomerPhone === true && draft.memberPhoneCustomerId === String(customerId) ? <s-text>電話番号を顧客情報にも登録します。</s-text> : null}
         <s-text>明細 {draft.lines.length} / 合計 {draft.lines.reduce((sum, line) => sum + line.quantity, 0)}</s-text>
         {draft.lines.map(line => <s-text key={line.variantId}>{line.title} × {line.quantity}</s-text>)}
-        <s-divider /><s-button command="--hide" commandFor="reservation-register-confirm" disabled={busy}>戻る</s-button>
+        <s-divider /><s-button command="--hide" commandFor="reservation-register-confirm" disabled={busy}>キャンセル</s-button>
       </s-stack></s-box>
       <s-button slot="primary-action" variant="primary" loading={busy} disabled={busy || scanBusy || !ready || !draft.lines.length} onClick={() => { confirmRegistrationRef.current?.hideOverlay?.(); void save(); }}>{busy ? "登録中…" : "確定する"}</s-button>
     </s-modal>

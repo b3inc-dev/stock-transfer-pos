@@ -1285,7 +1285,7 @@ export function OrderProductList({ conds, onBack, onAfterConfirm, setHeader, set
   return (
     <s-stack gap="none">
       {/* リセット確認モーダル */}
-      <s-modal id={CONFIRM_RESET_MODAL_ID} heading="商品リストをリセットしますか？" ref={confirmResetModalRef}>
+      <s-modal id={CONFIRM_RESET_MODAL_ID} heading="商品リストをリセット" ref={confirmResetModalRef}>
         <s-box padding="base" paddingBlockEnd="none">
           <s-stack gap="base">
             <s-text tone="subdued">
@@ -1298,7 +1298,7 @@ export function OrderProductList({ conds, onBack, onAfterConfirm, setHeader, set
                 commandFor={CONFIRM_RESET_MODAL_ID}
                 onClick={() => {}}
               >
-                戻る
+                キャンセル
               </s-button>
             </s-box>
           </s-stack>
@@ -1315,7 +1315,7 @@ export function OrderProductList({ conds, onBack, onAfterConfirm, setHeader, set
       </s-modal>
 
       {/* 確定確認モーダル（発注リスト保存） */}
-      <s-modal id={CONFIRM_ORDER_MODAL_ID} heading="発注リストを保存しますか？" ref={confirmLossModalRef}>
+      <s-modal id={CONFIRM_ORDER_MODAL_ID} heading="発注リストを保存" ref={confirmLossModalRef}>
         <s-box padding="base" paddingBlockEnd="none">
           <s-stack gap="extra-tight">
             <s-text size="small" tone="subdued">
@@ -1348,7 +1348,7 @@ export function OrderProductList({ conds, onBack, onAfterConfirm, setHeader, set
                 // 何も実行せずにモーダルを閉じる
               }}
             >
-              戻る
+              キャンセル
             </s-button>
           </s-box>
         </s-box>

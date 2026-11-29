@@ -1175,7 +1175,7 @@ export function LossProductList({ conds, onBack, onAfterConfirm, setHeader, setF
   return (
     <s-stack gap="none">
       {/* リセット確認モーダル */}
-      <s-modal id={CONFIRM_RESET_MODAL_ID} heading="商品リストをリセットしますか？" ref={confirmResetModalRef}>
+      <s-modal id={CONFIRM_RESET_MODAL_ID} heading="商品リストをリセット" ref={confirmResetModalRef}>
         <s-box padding="base" paddingBlockEnd="none">
           <s-stack gap="base">
             <s-text tone="subdued">
@@ -1188,7 +1188,7 @@ export function LossProductList({ conds, onBack, onAfterConfirm, setHeader, setF
                 commandFor={CONFIRM_RESET_MODAL_ID}
                 onClick={() => {}}
               >
-                戻る
+                キャンセル
               </s-button>
             </s-box>
           </s-stack>
@@ -1205,7 +1205,7 @@ export function LossProductList({ conds, onBack, onAfterConfirm, setHeader, setF
       </s-modal>
 
       {/* 確定確認モーダル（OutboundListと同じ仕様） */}
-      <s-modal id={CONFIRM_LOSS_MODAL_ID} heading="ロスを確定しますか？" ref={confirmLossModalRef}>
+      <s-modal id={CONFIRM_LOSS_MODAL_ID} heading="ロスを確定" ref={confirmLossModalRef}>
         <s-box padding="base" paddingBlockEnd="none">
           <s-stack gap="extra-tight">
             <s-text size="small" tone="subdued">
@@ -1235,7 +1235,7 @@ export function LossProductList({ conds, onBack, onAfterConfirm, setHeader, setF
                 // 何も実行せずにモーダルを閉じる
               }}
             >
-              戻る
+              キャンセル
             </s-button>
           </s-box>
         </s-box>

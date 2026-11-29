@@ -704,7 +704,7 @@ export function LossHistoryList({ onBack, locations: locationsProp = [], setLoca
     return (
       <>
         {/* ✅ キャンセル確認モーダル */}
-        <s-modal id={CANCEL_CONFIRM_MODAL_ID} heading="ロスをキャンセルしますか？">
+        <s-modal id={CANCEL_CONFIRM_MODAL_ID} heading="ロスの取り消し">
           <s-box padding="base" paddingBlockEnd="none">
             <s-stack gap="base">
               <s-text tone="subdued">
@@ -719,7 +719,7 @@ export function LossHistoryList({ onBack, locations: locationsProp = [], setLoca
                     cancelConfirmEntryRef.current = null;
                   }}
                 >
-                  戻る
+                  キャンセル
                 </s-button>
               </s-box>
             </s-stack>
@@ -737,7 +737,7 @@ export function LossHistoryList({ onBack, locations: locationsProp = [], setLoca
               }
             }}
           >
-            {cancelling ? "処理中..." : "キャンセルする"}
+            {cancelling ? "処理中..." : "取り消す"}
           </s-button>
         </s-modal>
 
