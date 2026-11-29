@@ -697,7 +697,7 @@ export function AdjustmentHistoryList({ onBack, locations: locationsProp = [], s
     return (
       <>
         {/* ✅ キャンセル確認モーダル */}
-        <s-modal id={CANCEL_CONFIRM_MODAL_ID} heading="調整をキャンセルしますか？">
+        <s-modal id={CANCEL_CONFIRM_MODAL_ID} heading="調整をキャンセル">
           <s-box padding="base" paddingBlockEnd="none">
             <s-stack gap="base">
               <s-text tone="subdued">
@@ -712,7 +712,7 @@ export function AdjustmentHistoryList({ onBack, locations: locationsProp = [], s
                     cancelConfirmEntryRef.current = null;
                   }}
                 >
-                  戻る
+                  やめる
                 </s-button>
               </s-box>
             </s-stack>

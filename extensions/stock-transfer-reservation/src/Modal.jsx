@@ -487,7 +487,7 @@ export function ReservationModal({ fromProduct = false, initialProduct = null })
       </s-stack>
     </s-stack></s-box>
     </s-stack>
-    <s-modal id="reservation-register-confirm" heading="取置を確定しますか？" ref={confirmRegistrationRef}>
+    <s-modal id="reservation-register-confirm" heading="取置を確定" ref={confirmRegistrationRef}>
       <s-box padding="base"><s-stack gap="base">
         <s-text type="small" color="subdued">表示した商品の在庫を確保して、取置を登録します。</s-text>
         <s-text type="strong">{customerId ? selectedCustomer?.name || "POSで選択したお客様" : draft.name}</s-text>
@@ -495,7 +495,7 @@ export function ReservationModal({ fromProduct = false, initialProduct = null })
         {customerId && draft.saveCustomerPhone === true && draft.memberPhoneCustomerId === String(customerId) ? <s-text>電話番号を顧客情報にも登録します。</s-text> : null}
         <s-text>明細 {draft.lines.length} / 合計 {draft.lines.reduce((sum, line) => sum + line.quantity, 0)}</s-text>
         {draft.lines.map(line => <s-text key={line.variantId}>{line.title} × {line.quantity}</s-text>)}
-        <s-divider /><s-button command="--hide" commandFor="reservation-register-confirm" disabled={busy}>戻る</s-button>
+        <s-divider /><s-button command="--hide" commandFor="reservation-register-confirm" disabled={busy}>やめる</s-button>
       </s-stack></s-box>
       <s-button slot="primary-action" variant="primary" loading={busy} disabled={busy || scanBusy || !ready || !draft.lines.length} onClick={() => { confirmRegistrationRef.current?.hideOverlay?.(); void save(); }}>{busy ? "登録中…" : "確定する"}</s-button>
     </s-modal>

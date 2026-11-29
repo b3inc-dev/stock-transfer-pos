@@ -1484,7 +1484,7 @@ export function PurchaseHistoryList({
 
     return (
       <s-stack gap="base">
-        <s-modal id={CANCEL_CONFIRM_MODAL_ID} heading="仕入をキャンセルしますか？">
+        <s-modal id={CANCEL_CONFIRM_MODAL_ID} heading="仕入をキャンセル">
           <s-box padding="base" paddingBlockEnd="none">
             <s-stack gap="base">
               <s-text tone="subdued">
@@ -1501,7 +1501,7 @@ export function PurchaseHistoryList({
                     cancelConfirmEntryRef.current = null;
                   }}
                 >
-                  戻る
+                  やめる
                 </s-button>
               </s-box>
             </s-stack>
