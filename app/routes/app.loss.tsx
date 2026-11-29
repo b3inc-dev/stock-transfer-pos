@@ -8,6 +8,7 @@ import { withGraphQLRetry } from "../utils/graphql-with-retry";
 import { getDateInShopTimezone, extractDateFromISO, getShopTimezone } from "../utils/timezone";
 import type { LocationNode, LossEntryItem, LossEntry } from "../types";
 import { adminPlanRedirect } from "../utils/plan-gate.server";
+import { StateBadge, StatusBanner } from "../components/admin-ui";
 
 const LOSS_NS = "stock_transfer_pos";
 const LOSS_KEY = "loss_entries_v1";
@@ -327,12 +328,8 @@ export default function LossPage() {
     cancelled: "キャンセル済み",
   };
 
-  // ステータスバッジ用スタイル（アプリと同様のバッチ表示）
-  const getStatusBadgeStyle = (status: string): React.CSSProperties => {
-    const base = { display: "inline-block" as const, padding: "2px 8px", borderRadius: "9999px", fontSize: "12px", fontWeight: 600 };
-    if (status === "active") return { ...base, backgroundColor: "#d4edda", color: "#155724" };
-    return { ...base, backgroundColor: "#e2e3e5", color: "#383d41" }; // cancelled
-  };
+  // 状態はバッジで出す（UI ルール 5章。登録済み＝緑、キャンセル済み＝灰）
+  const statusTone = (status: string) => (status === "active" ? "success" : "neutral");
 
   // フィルター状態（複数選択対応、入出庫履歴と同じ）
   const [locationFilters, setLocationFilters] = useState<Set<string>>(new Set());
@@ -344,6 +341,10 @@ export default function LossPage() {
   const [modalOpen, setModalOpen] = useState(false);
   const [modalEntry, setModalEntry] = useState<LossEntry | null>(null);
   const [modalItems, setModalItems] = useState<LossEntryItem[]>([]);
+
+  // 画面のお知らせ（ブラウザの alert をやめ、画面の上に1つだけ出す。UI ルール 5章）
+  const [notice, setNotice] = useState<{ tone: "warning" | "critical"; heading: string; body?: string } | null>(null);
+  const [itemsError, setItemsError] = useState("");
 
   // CSV出力処理中状態
   const [csvExporting, setCsvExporting] = useState(false);
@@ -396,7 +397,7 @@ export default function LossPage() {
   // CSV出力（商品明細まで含める、入出庫履歴と同じ）
   const exportCSV = async () => {
     if (selectedIds.size === 0) {
-      alert("CSV出力する履歴を選択してください");
+      setNotice({ tone: "warning", heading: "CSV出力する履歴を選んでください" });
       return;
     }
 
@@ -477,7 +478,7 @@ export default function LossPage() {
       URL.revokeObjectURL(url);
     } catch (error) {
       console.error("CSV export error:", error);
-      alert(`CSV出力中にエラーが発生しました: ${error instanceof Error ? error.message : String(error)}`);
+      setNotice({ tone: "critical", heading: "CSVを出力できませんでした", body: error instanceof Error ? error.message : String(error) });
     } finally {
       // 処理完了：モーダルを閉じる
       setCsvExporting(false);
@@ -510,6 +511,7 @@ export default function LossPage() {
     setModalEntry(entry);
     setModalOpen(true);
     setModalItems([]);
+    setItemsError("");
 
     const entryId = entry.id;
 
@@ -523,9 +525,10 @@ export default function LossPage() {
   useEffect(() => {
     if (fetcher.data && modalEntry) {
       if ("error" in fetcher.data) {
-        alert(`商品リストの取得に失敗しました: ${fetcher.data.error}`);
+        setItemsError(String(fetcher.data.error));
         setModalItems([]);
       } else if ("items" in fetcher.data) {
+        setItemsError("");
         const items: LossEntryItem[] = Array.isArray(fetcher.data.items) ? fetcher.data.items : [];
         setModalItems(items);
       } else {
@@ -543,7 +546,7 @@ export default function LossPage() {
   // モーダル内の商品リストをCSV出力
   const exportModalCSV = () => {
     if (!modalEntry || modalItems.length === 0) {
-      alert("商品リストがありません");
+      setNotice({ tone: "warning", heading: "出力する商品がありません" });
       return;
     }
 
@@ -599,6 +602,11 @@ export default function LossPage() {
     <s-page heading="ロス履歴">
       <s-scroll-box padding="base">
         <s-stack gap="base">
+          {notice ? (
+            <StatusBanner tone={notice.tone} heading={notice.heading} dismissible>
+              {notice.body}
+            </StatusBanner>
+          ) : null}
           <s-box padding="base">
               <div style={{ display: "flex", gap: "24px", alignItems: "flex-start", flexWrap: "wrap" }}>
                 {/* 左: タイトル＋説明 ＋ フィルター（カード内を白背景に） */}
@@ -651,7 +659,7 @@ export default function LossPage() {
                             }}
                           >
                             <input type="checkbox" checked={locationFilters.size === 0} readOnly style={{ width: "16px", height: "16px", flexShrink: 0 }} />
-                            <span style={{ fontWeight: locationFilters.size === 0 ? 600 : 500 }}>全て</span>
+                            <span style={{ fontWeight: locationFilters.size === 0 ? 600 : 500 }}>すべて</span>
                           </div>
                           {locations.map((loc) => {
                             const isSelected = locationFilters.has(loc.id);
@@ -701,7 +709,7 @@ export default function LossPage() {
                             }}
                           >
                             <input type="checkbox" checked={statusFilters.size === 0} readOnly style={{ width: "16px", height: "16px", flexShrink: 0 }} />
-                            <span style={{ fontWeight: statusFilters.size === 0 ? 600 : 500 }}>全て</span>
+                            <span style={{ fontWeight: statusFilters.size === 0 ? 600 : 500 }}>すべて</span>
                           </div>
                           {Object.entries(STATUS_LABEL).map(([status, label]) => {
                             const isSelected = statusFilters.has(status);
@@ -917,7 +925,7 @@ export default function LossPage() {
                           }}
                         >
                           <s-text color="subdued" style={{ whiteSpace: "nowrap", display: "flex", alignItems: "center", gap: "4px" }}>
-                            <span style={getStatusBadgeStyle(entry.status)}>{STATUS_LABEL[entry.status] || entry.status}</span>
+                            <StateBadge label={STATUS_LABEL[entry.status] || entry.status} tone={statusTone(entry.status)} />
                             {entry.cancelledAt && (
                               <span style={{ marginLeft: "8px" }}>
                                 （キャンセル日時: {new Date(entry.cancelledAt).toISOString().split("T")[0]}）
@@ -1088,7 +1096,7 @@ export default function LossPage() {
                 </div>
                 <div style={{ fontSize: "14px", marginBottom: "4px" }}>
                   <strong>ステータス:</strong>{" "}
-                  <span style={getStatusBadgeStyle(modalEntry.status)}>{STATUS_LABEL[modalEntry.status] || modalEntry.status}</span>
+                  <StateBadge label={STATUS_LABEL[modalEntry.status] || modalEntry.status} tone={statusTone(modalEntry.status)} />
                 </div>
                 {modalEntry.cancelledAt && (
                   <div style={{ fontSize: "14px", marginBottom: "4px" }}>
@@ -1105,7 +1113,7 @@ export default function LossPage() {
 
             {fetcher.state === "submitting" || fetcher.state === "loading" ? (
               <div style={{ padding: "24px", textAlign: "center" }}>
-                <div>商品リストを取得中...</div>
+                <div role="status">読み込んでいます。</div>
               </div>
             ) : modalItems.length > 0 ? (
               <div>
@@ -1155,39 +1163,17 @@ export default function LossPage() {
               </div>
             ) : (
               <div style={{ padding: "24px", textAlign: "center", color: "#666" }}>
-                商品リストがありません
+                {itemsError ? <span role="alert" style={{ color: "#8e1f0b" }}>商品リストを読み込めませんでした。{itemsError}</span> : "商品リストがありません"}
               </div>
             )}
 
             <div style={{ marginTop: "16px", display: "flex", justifyContent: "flex-end", gap: "8px" }}>
               {modalItems.length > 0 && (
-                <button
-                  onClick={exportModalCSV}
-                  style={{
-                    padding: "8px 16px",
-                    backgroundColor: "#007bff",
-                    color: "white",
-                    border: "none",
-                    borderRadius: "4px",
-                    cursor: "pointer",
-                    fontSize: "14px",
-                  }}
-                >
+                <button type="button" className="Admin-primary" onClick={exportModalCSV}>
                   CSV出力
                 </button>
               )}
-              <button
-                onClick={closeItemsModal}
-                style={{
-                  padding: "8px 16px",
-                  backgroundColor: "#6c757d",
-                  color: "white",
-                  border: "none",
-                  borderRadius: "4px",
-                  cursor: "pointer",
-                  fontSize: "14px",
-                }}
-              >
+              <button type="button" className="Admin-secondary" onClick={closeItemsModal}>
                 閉じる
               </button>
             </div>
