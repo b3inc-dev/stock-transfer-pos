@@ -136,7 +136,7 @@ Renderの下記確認済みサービスはmainを監視しOn Commit auto-deploy�
 
 ### 初期設定監査（2026-10-04、本番コード/deploy設定変更なし）
 
-main protectionなし（API404 Branch not protected）、rulesetなし。GitHub Actions workflowなし、GitHub auto-merge機能は無効。ツールによる既存merge運用とこのAPI設定は別物として扱う。提案はmainのPR必須・force push/削除禁止・必須人間review 0・bypassなし。存在しないCI checkをrequiredに追加しない。保護設定適用は差分を提示して人間承認後のみ。
+main protectionなし（API404 Branch not protected）、rulesetなし。GitHub Actions workflowはPRの自動の試験（`pr-checks.yml`・2026-11-30）だけでrequiredではない、GitHub auto-merge機能は無効。ツールによる既存merge運用とこのAPI設定は別物として扱う。提案はmainのPR必須・force push/削除禁止・必須人間review 0・bypassなし。存在しないCI checkをrequiredに追加しない。保護設定適用は差分を提示して人間承認後のみ。
 
 品質: build成功。lint失敗: 3,093 errors / 157 warnings、typecheck失敗。 実行Nodeは24.11.1、既存ローカルnode_modulesを再利用したためNode20での完全再現は未確認。アプリコードの差分はなし。既存gateエラーは初期設定PRでrefactorせず別課題とする。
 
