@@ -1,0 +1,70 @@
+# PR の自動の試験（連絡帳 #79・T さん 11/30 の答え）
+# - PR を開く・push するたびに: npm ci → ビルド → lint・型・試験（main と比べる）
+# - アプリの動き・Render の配備・shopify app deploy には関わらない（読むだけ・秘密の値を使わない）
+# - main にもう lint・型の誤りと失敗する試験があるので、「PR で増えたら落とす」形にしている
+#   （くわしくは docs/CI.md）
+name: PR checks
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-checks-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: PR の先頭を取る
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          path: head
+
+      - name: Node を用意する
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: head/package-lock.json
+
+      - name: 部品を入れる（npm ci）
+        working-directory: head
+        run: |
+          npm ci --no-audit --no-fund
+          npx prisma generate
+
+      - name: ビルド（失敗したら落とす）
+        working-directory: head
+        run: npm run build
+
+      - name: PR の先頭で lint・型・試験の数をとる
+        run: node head/scripts/ci/quality-metrics.mjs head head-metrics.json
+
+      - name: 比べる元（main との分かれ目）を取る
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref || 'main' }}
+        run: |
+          git -C head fetch --no-tags origin "$BASE_REF"
+          BASE_SHA=$(git -C head merge-base HEAD "origin/$BASE_REF")
+          echo "比べる元: $BASE_REF $BASE_SHA"
+          git -C head worktree add --detach ../base "$BASE_SHA"
+
+      - name: 比べる元の部品を入れる
+        working-directory: base
+        run: |
+          npm ci --no-audit --no-fund
+          npx prisma generate
+
+      - name: 比べる元で lint・型・試験の数をとる
+        # 比べる元の数を測る仕組みは、PR の先頭のもの（head/scripts）を使う
+        run: node head/scripts/ci/quality-metrics.mjs base base-metrics.json
+
+      - name: 比べる（増えたら落とす）
+        run: node head/scripts/ci/compare-metrics.mjs base-metrics.json head-metrics.json
