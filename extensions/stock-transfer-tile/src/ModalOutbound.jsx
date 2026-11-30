@@ -7134,6 +7134,7 @@ function OutboundList({
       const staleWarn = isOutboundEditStaleWarning(e);
       toast(staleWarn ? msg : `確定に失敗: ${msg}`);
       try {
+        // eslint-disable-next-line react/prop-types -- props の dialog は親の useUnifiedDialog() の戻り（alert はその関数）
         await dialog?.alert?.({
           type: staleWarn ? "default" : "error",
           title: staleWarn ? "前回の配送の追加を確かめてください" : "確定に失敗",
@@ -7591,6 +7592,7 @@ function OutboundList({
       const staleWarn = isOutboundEditStaleWarning(e);
       toast(staleWarn ? msg : `配送準備完了に失敗: ${msg}`);
       try {
+        // eslint-disable-next-line react/prop-types -- props の dialog は親の useUnifiedDialog() の戻り（alert はその関数）
         await dialog?.alert?.({
           type: staleWarn ? "default" : "error",
           title: staleWarn ? "前回の配送の追加を確かめてください" : "配送準備完了に失敗",
@@ -8599,8 +8601,9 @@ function OutboundList({
                 toast(toUserMessage(e));
                 if (isOutboundEditStaleWarning(e)) {
                   try {
+                    // eslint-disable-next-line react/prop-types -- props の dialog は親の useUnifiedDialog() の戻り（alert はその関数）
                     await dialog?.alert?.({ type: "default", title: "前回の配送の追加を確かめてください", content: toUserMessage(e), actionText: "OK" });
-                  } catch (_) {}
+                  } catch (_) { /* 注意の窓が出せなくても続ける */ }
                 }
               }
             }}

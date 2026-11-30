@@ -316,7 +316,7 @@ export async function runChunkedOutboundCreateWithCheckpoint({
       if (tag) {
         try {
           cp = await saveOutboundCreateCheckpoint(bumpCheckpointRound(cp, i, tag), storageKey);
-        } catch (_) {}
+        } catch (_) { /* 読み・保存の失敗は無視（続きは次の確定で決める） */ }
       }
       throw e;
     }
@@ -789,10 +789,10 @@ async function touchEditCheckpointIndex(storageKey, nowMs, { remove = false } = 
     for (const x of drop) {
       try {
         await storageDelete(x.key);
-      } catch (_) {}
+      } catch (_) { /* 読み・保存の失敗は無視（続きは次の確定で決める） */ }
     }
     await storageSet(OUTBOUND_EDIT_CHECKPOINT_INDEX_KEY, keep);
-  } catch (_) {}
+  } catch (_) { /* 読み・保存の失敗は無視（続きは次の確定で決める） */ }
 }
 
 /**
@@ -810,7 +810,7 @@ export async function runOutboundEditWithCheckpoint(
   let prev = null;
   try {
     prev = readEditCheckpoint(await storageGet(key));
-  } catch (_) {}
+  } catch (_) { /* 読み・保存の失敗は無視（続きは次の確定で決める） */ }
   const nowMs = now();
   const startedMs = Date.parse(String(prev?.startedAt || ""));
   const fresh = Number.isFinite(startedMs) && nowMs - startedMs <= OUTBOUND_KEY_TRUST_MS;
@@ -830,7 +830,7 @@ export async function runOutboundEditWithCheckpoint(
     const reason = prev.noReuse ? "mismatch" : !fresh ? "stale" : !createsShipment ? "existing_shipment" : "changed";
     try {
       await storageSet(key, { ...prev, warnedAt: new Date(nowMs).toISOString(), updatedAt: new Date(nowMs).toISOString() });
-    } catch (_) {}
+    } catch (_) { /* 読み・保存の失敗は無視（続きは次の確定で決める） */ }
     throw new OutboundEditStaleWarning(reason);
   }
 
@@ -847,7 +847,7 @@ export async function runOutboundEditWithCheckpoint(
           warnedAt: new Date(nowMs).toISOString(),
           updatedAt: new Date(nowMs).toISOString(),
         });
-      } catch (_) {}
+      } catch (_) { /* 読み・保存の失敗は無視（続きは次の確定で決める） */ }
       throw new OutboundEditStaleWarning("other_action");
     }
   }
@@ -909,13 +909,13 @@ export async function runOutboundEditWithCheckpoint(
     if (tag || mismatchTag) {
       try {
         await storageSet(key, { ...cp, updatedAt: new Date(now()).toISOString() });
-      } catch (_) {}
+      } catch (_) { /* 読み・保存の失敗は無視（続きは次の確定で決める） */ }
     }
     throw thrown;
   }
   try {
     await storageDelete(key);
-  } catch (_) {}
+  } catch (_) { /* 読み・保存の失敗は無視（続きは次の確定で決める） */ }
   await touchEditCheckpointIndex(key, now(), { remove: true });
   return result;
 }
