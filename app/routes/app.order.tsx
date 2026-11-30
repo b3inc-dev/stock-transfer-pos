@@ -6,7 +6,6 @@ import { useState, useMemo, useEffect, useRef } from "react";
 import { authenticate } from "../shopify.server";
 import { withGraphQLRetry } from "../utils/graphql-with-retry";
 import type { SettingsV1, OrderCsvColumn, OrderDestinationOption, LocationNode, OrderRequestItem, OrderRequestEntry, PurchaseEntry } from "../types";
-import type { GraphQLUserError } from "../types/graphql-responses";
 import { getDateInShopTimezone, extractDateFromISO, formatDateTimeInShopTimezone, getShopTimezone } from "../utils/timezone";
 import { adminPlanRedirect } from "../utils/plan-gate.server";
 import { createOrderTransferIdempotent } from "../utils/admin-order-transfer.server";
