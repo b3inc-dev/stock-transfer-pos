@@ -45,26 +45,25 @@ export const IDEMPOTENT_REQUIRED_MUTATIONS = [
  * 2 段目（管理画面 K・L・M）、3 段目（POS 入庫 G・H・F）、4 段目（POS 出庫 A〜F）、5 段目（使っていないコード N）で減らす。
  */
 const PENDING = {
-  // 2 段目（管理画面 K・L・M）
+  // 2 段目＝P4（管理画面 K・L・M）
   "app/routes/app.inventory-count.tsx": 1,
   "app/routes/app.order.tsx": 2,
   "app/routes/app.purchase.tsx": 2,
-  // 5 段目（N）: 呼び出し元が無い adjustInventoryQuantitiesServer
-  "app/utils/inventory-set-quantities-server.ts": 1,
-  // 5 段目（N）: 拡張の adjustInventoryAtLocation／adjustInventoryToActual（呼び出し元が無い）
-  "extensions/stock-transfer-adjustment/src/screens/loss/adjustmentApi.js": 2,
-  "extensions/stock-transfer-loss/src/screens/loss/lossApi.js": 2,
-  "extensions/stock-transfer-order/src/screens/order/orderApi.js": 2,
-  "extensions/stock-transfer-purchase/src/screens/purchase/purchaseApi.js": 1,
-  "extensions/stock-transfer-stocktake/src/screens/stocktake/stocktakeApi.js": 2,
-  // 3 段目（POS 入庫 G・F）
+  // P6: POS 出庫のタイルが使う付けていない形（READY・Shipment）。サーバーの出庫依頼（O）は @idempotent 付きの形を使う
+  "extensions/common/outboundTransferMutations.js": 2,
+  // 3 段目＝P5（POS 入庫 G・F）
   "extensions/stock-transfer-inbound/src/inboundApi.js": 3,
-  // 3 段目（H）・4 段目（A〜F）・5 段目（inventoryTransferDuplicate）
-  "extensions/stock-transfer-tile/src/ModalOutbound.jsx": 9,
+  // 3 段目（H）・4 段目（A〜F）＝P5・P6
+  "extensions/stock-transfer-tile/src/ModalOutbound.jsx": 6,
+  // 5 段目（N・使っていないコード）は P2（#109 の出し直し）で消したので無い
 };
 
 /** 1 段目で付け終えたファイル（ここは 0 か所でなければならない。PENDING の数とは別に見る） */
-const DONE_IN_STAGE_1 = ["app/utils/ensure-inventory-activated-server.ts"];
+const DONE_IN_STAGE_1 = [
+  "app/utils/ensure-inventory-activated-server.ts",
+  // 取置（P）は前から付いている。出庫依頼のサーバー（O）は mutation の文を extensions/common/outboundTransferMutations.js に持つ
+  "app/utils/reservations.server.ts",
+];
 
 function listSourceFiles(dir) {
   const out = [];
