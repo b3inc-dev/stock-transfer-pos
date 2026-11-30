@@ -129,7 +129,7 @@ POS → POST /api/log-inventory-change
 | `orders/updated` / `refunds/create` | 売上・返品履歴 | 移管とは別 |
 | Render Cron + snapshot API | 日次スナップショット | **移管ジョブではない** |
 | GAS | なし | — |
-| GitHub Actions | なし | デプロイは Render + Shopify CLI |
+| GitHub Actions | PR の自動の試験だけ（`docs/CI.md`） | デプロイは Render + Shopify CLI |
 
 ## 7. デプロイ
 
