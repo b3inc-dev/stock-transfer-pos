@@ -82,7 +82,7 @@ Shopify POS / 在庫移管アプリの長期開発・保守向けエージェン
 ## トリガー / GAS / CI
 
 - **GAS（Google Apps Script）: リポジトリ内に存在しない**
-- **GitHub Actions: なし**（`.github/workflows` なし）
+- **GitHub Actions: PR の自動の試験だけ**（`.github/workflows/pr-checks.yml`・2026-11-30。配備はしない。[`docs/CI.md`](docs/CI.md)）
 - **定期実行**: Render Cron → 日次在庫スナップショットのみ（移管処理ジョブではない）
 - **デプロイ**: `main` → Render；拡張は `npm run deploy:inhouse` / `npm run deploy:public`（`shopify app deploy` や `npm run deploy` を直接打たない。`docs/DEPLOY.md` §3）
 
