@@ -1,3 +1,4 @@
+/* global globalThis */
 /**
  * POS の配送の受け取り（inventoryShipmentReceive）。入庫（stock-transfer-inbound）と
  * 出庫の「全部拒否で戻す」（stock-transfer-tile の ModalOutbound）で同じものを使う。
