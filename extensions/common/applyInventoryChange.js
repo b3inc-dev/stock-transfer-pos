@@ -7,6 +7,13 @@ import {
   APPLY_PARTIAL_MESSAGE,
   APPLY_HISTORY_INCOMPLETE_MESSAGE,
 } from "./applyChangeRecovery.js";
+import {
+  INVENTORY_ITEM_NOT_FOUND_CODE,
+  forgetCachedVariantsForInventoryItems,
+  skuForInventoryItem,
+  staleItemHint,
+  staleInventoryItemIdsFromApplyResponse,
+} from "./variantCacheFreshness.js";
 
 /**
  * Phase1: 在庫変更＋履歴を1本化した API を呼ぶ共通関数
@@ -37,6 +44,23 @@ export function carryInventoryApplied(error, seen) {
   err.historyIncomplete = true;
   if (!err.code) err.code = "history_incomplete";
   return err;
+}
+
+/**
+ * サーバーが「在庫アイテムが Shopify に無い」と断ったとき（在庫は動いていない）:
+ * 端末のメモ（バーコード → 商品 ID）からその番号を消し、次のスキャンで Shopify に聞き直させる。
+ * 店の人には、どの商品かとやり直し方を足して見せる。それ以外の失敗はそのまま返す。
+ */
+export async function handleStaleInventoryItemRejection(error, data, entries) {
+  if (!(error instanceof Error) || error.inventoryApplied === true) return error;
+  const staleIds = staleInventoryItemIdsFromApplyResponse(data, entries);
+  if (staleIds.length === 0) return error;
+  await forgetCachedVariantsForInventoryItems(staleIds);
+  const sku = staleIds.length === 1 ? skuForInventoryItem(entries, staleIds[0]) : "";
+  error.message = `${error.message} ${staleItemHint(sku)}`;
+  error.code = INVENTORY_ITEM_NOT_FOUND_CODE;
+  error.staleInventoryItemIds = staleIds;
+  return error;
 }
 
 /**
@@ -179,7 +203,11 @@ async function applyWithUncertainRecovery({ session, url, body, appEventId, requ
       }
       if (kind !== "pending") {
         const msg = buildApiErrorMessage(res, data);
-        throw carryInventoryApplied(new Error(data?.ok === false ? msg : `applyInventoryChangeToApi: ${msg}`), sawApplied);
+        throw await handleStaleInventoryItemRejection(
+          carryInventoryApplied(new Error(data?.ok === false ? msg : `applyInventoryChangeToApi: ${msg}`), sawApplied),
+          data,
+          body.entries
+        );
       }
       pendingStatus = data?.status || "applying";
     } else {
@@ -383,7 +411,7 @@ export async function applyInventoryChangeToApi({
     if (isFinalApplyRejection(res.status, kind, sawApplied)) {
       lastError.finalRejection = true;
     }
-    throw lastError;
+    throw await handleStaleInventoryItemRejection(lastError, data, body.entries);
   }
   throw carryInventoryApplied(lastError || new Error("applyInventoryChangeToApi: Request failed"), sawApplied);
 }

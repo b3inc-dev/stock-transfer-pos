@@ -1,3 +1,8 @@
+import {
+  isFreshVariantCacheEntry,
+  registerVariantCacheForgetter,
+  removeInventoryItemsFromCacheMap,
+} from "../../../../common/variantCacheFreshness.js";
 import { ensureInventoryActivatedWithSkuBarcodeRetry } from "../../../../common/inventoryActivateRetry.js";
 import { normalizeStocktakeId, pendingSnapshotIds, toNormalizedIdSet } from "./stocktakeLineIdentity.js";
 import { sortCountsNewestFirst } from "./stocktakeCountListSelection.js";
@@ -2476,6 +2481,22 @@ const VariantCache = (() => {
     }
   }
 
+  // 指定の在庫アイテムを指すメモを全チャンクから消す（サーバーに「その商品は無い」と断られたとき）
+  async function forgetInventoryItems(inventoryItemIds) {
+    let removed = 0;
+    for (let idx = 0; idx < VARIANT_CACHE_CHUNKS; idx++) {
+      const map = await loadChunk_(idx);
+      const n = removeInventoryItemsFromCacheMap(map, inventoryItemIds);
+      if (n > 0) {
+        removed += n;
+        chunks.set(idx, map);
+        dirtyChunks.add(idx);
+      }
+    }
+    if (removed > 0) await flush_();
+    return removed;
+  }
+
   return {
     init: init_,
     get,
@@ -2483,8 +2504,11 @@ const VariantCache = (() => {
     delete: delete_,
     flush: flush_,
     clearAll,
+    forgetInventoryItems,
   };
 })();
+// サーバーに断られた番号を、この拡張のメモから消せるようにする（common/applyInventoryChange.js から呼ばれる）
+registerVariantCacheForgetter((ids) => VariantCache.forgetInventoryItems(ids));
 
 /**
  * searchVariants の結果から「一番それっぽい1件」を選ぶ
@@ -2518,7 +2542,8 @@ export async function resolveVariantByCode(codeRaw, { includeImages = false } = 
   // 1) cache hit
   const cached = await VariantCache.get(code);
   // ✅ includeImagesがtrueの場合、キャッシュに画像URLがない場合は再取得
-  if (cached?.variantId && cached?.inventoryItemId) {
+  // 期限切れ・保存時刻の無い古いメモは使わず、Shopify に聞き直す（商品をまとめると番号が変わるため）
+  if (isFreshVariantCacheEntry(cached)) {
     if (!includeImages || cached.imageUrl) {
       return cached;
     }
