@@ -2135,7 +2135,7 @@ type SettingsV1 = {
 #### ② 修正反映のための作業メモ（ビルド・プッシュ・デプロイ）
 - **ビルド**: `npm run build` で実行。GitHub にプッシュするだけならビルドは必須ではない（ソースを push すればよい）。
 - **プッシュ**: `git add` → `git commit` → `git push`。認証が必要なため、手元のターミナルで実行する。上流未設定の場合は `git push --set-upstream origin main`。
-- **デプロイ**: `npm run deploy:inhouse`（自社用）/ `npm run deploy:public`（公開用）。`shopify app deploy` や `npm run deploy` は直接打たない（`npm run deploy` は止めてある。2026-11 更新。`docs/DEPLOY.md` §3）。Shopify CLI が設定フォルダに書き込むため、手元のターミナルで実行する（スクリプトは `--force` 付き）。
+- **デプロイ**: `npm run deploy:inhouse`（自社用）/ `npm run deploy:public`（公開用）。`shopify app deploy` や `npm run deploy` は直接打たない（`npm run deploy` は止めてある。2026-11 更新。`docs/DEPLOY.md` §3）。Shopify CLI が設定フォルダに書き込むため、手元のターミナルで実行する（スクリプトは `--force` も `--allow-updates` も付けない。途中の確かめの問いはその場で答える。2026-12-10 #195）。
 - コードを残すだけなら「コミット＋プッシュ」、POS で実際に動かすには「デプロイ」まで実施する。
 
 ### 12.19 棚卸リストのページネーション（2026-02）✅ 完了

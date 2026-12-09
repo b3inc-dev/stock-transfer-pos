@@ -61,6 +61,7 @@ npm run deploy:public    # 公開用（POS Stock・shopify.app.public.toml）
 - 2 つの npm スクリプトは、`APP_MODE` を書きかえる → `scripts/verify-app-mode.js` で `APP_MODE` と toml の `application_url` が合っているかを確かめる → 合わなければ **deploy せずに止める** → 確かめた toml を `--config` で渡して deploy する、の順に動く。
 - どの URL がどちらの `APP_MODE` かは `appUrl.js` の `PROD_APP_URL_PUBLIC` / `PROD_APP_URL_INHOUSE` から読む（URL を変えたら appUrl.js と toml を一緒に直す。どちらとも違う URL の toml は止まる）。
 - deploy は途中で「この版を出しますか」などの確かめを聞く。その場で答える（`--allow-updates` は付けない。Shopify CLI 3.89 より古い CLI では `Nonexistent flag: --allow-updates` で止まる。12/9 の pos-stock-ciara-274 で起きた）。
+- 確かめの問いに「拡張を消す」（削除・remove）が出たら、すぐ Yes にしない。どの拡張が消えるのかを読み、心当たりが無ければ No で止めて相談する（消すと、その拡張のタイルが POS から消える）。
 - 手で確かめるとき: `npm run verify:app-mode -- shopify.app.toml`
 - deploy のあとに確かめるときは、ビルドの中の URL の文字があるかではなく `APP_MODE` の値で見る（2 つの URL はどちらも定数としてビルドに残るため）。
 - `set-app-mode.js` は `appUrl.js` を書きかえる。deploy のあとに変わった `appUrl.js` をコミットしない（コミットしてある値は `"public"`）。
