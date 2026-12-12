@@ -1,7 +1,7 @@
 import { outboundRequestsEnabled } from "../utils/outbound-requests.server";
 import { useEffect, useRef } from "react";
 import type { HeadersFunction, LoaderFunctionArgs, ShouldRevalidateFunction } from "react-router";
-import { Outlet, redirect, useLoaderData, useNavigation, useRouteError, data } from "react-router";
+import { Link, Outlet, redirect, useLoaderData, useNavigation, useRouteError, data } from "react-router";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import { AppProvider } from "@shopify/shopify-app-react-router/react";
 
@@ -15,12 +15,14 @@ import { AppNavBar } from "../components/AppNavBar";
 import type { ShopPlan } from "../utils/shop-plan.server";
 import { accessForShopPlan, fallbackShopPlan, getShopPlan } from "../utils/shop-plan.server";
 import { featureForAdminPath } from "../../extensions/common/planAccess.js";
+import { buildManagedPricingPlansUrl } from "../utils/billing";
+import { appPathKeepingEmbeddedParams, isDataRequestUrl } from "../utils/embedded-redirect";
 
 export type { ShopPlan, ShopPlanFeatures } from "../utils/shop-plan.server";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   try {
-    const { admin, session } = await authenticate.admin(request);
+    const { admin, session, redirect: authRedirect } = await authenticate.admin(request);
     const adminApi = withGraphQLRetry(admin);
     let shopPlan: ShopPlan;
     try {
@@ -38,7 +40,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       const url = new URL(request.url);
       const path = url.pathname;
       if (path !== "/app/reservations/customer-data" && path !== "/app/reservation-privacy" && path !== "/app/reservations/privacy" && path !== "/app" && path !== "/app/plan" && !path.startsWith("/app/plan?")) {
-        return redirect("/app/plan?mismatch=1");
+        return redirect(appPathKeepingEmbeddedParams("/app/plan?mismatch=1", request.url));
       }
     }
 
@@ -47,7 +49,17 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     const url = new URL(request.url);
     const feature = featureForAdminPath(url.pathname);
     if (feature && accessForShopPlan(shopPlan, feature) !== "allowed") {
-      return redirect(`/app/plan?required=${encodeURIComponent(feature)}`);
+      // react-router の redirect は検索条件を捨てるので、shop・host を引き継ぐ（落ちると /auth/login で行き止まり。審査 1.2.2）
+      return redirect(appPathKeepingEmbeddedParams(`/app/plan?required=${encodeURIComponent(feature)}`, request.url));
+    }
+
+    // 公開用で未契約の店（入れた直後・入れ直した直後）がアプリを開いたら、Shopify の料金プランの承認へ枠の外で送る（審査 1.2.2）。
+    // ページの読み込みで /app（ホーム）を開いたときだけ。画面の中の移動（.data）や料金プランの画面は止めない。
+    // 契約を読めなかったとき（planCheckFailed）は未契約と言えないので送らない。
+    const homePath = url.pathname.replace(/\/+$/, "") === "/app";
+    if (homePath && !isDataRequestUrl(request.url) && shopPlan.distribution === "public" && shopPlan.plan === null && !shopPlan.planCheckFailed) {
+      const pricingPlansUrl = buildManagedPricingPlansUrl(session?.shop);
+      if (pricingPlansUrl) return authRedirect(pricingPlansUrl, { target: "_top" });
     }
 
     // eslint-disable-next-line no-undef
@@ -168,7 +180,8 @@ export default function App() {
           <strong>ロケーション数がプランと一致していません。</strong>
           <span style={{ marginLeft: "4px" }}>
             現在のプランは{shopPlan.maxLocationsForPlan}ロケーションまでです。ストアのロケーション数（{shopPlan.locationsCount}）に合ったプランに変更するまで、設定・在庫・入出庫などの機能をご利用いただけません。
-            <a href="/app/plan" style={{ marginLeft: "8px", color: "#2c6ecb", fontWeight: 600 }}>料金プランで変更する</a>
+            {/* 素の <a> はページごと読み込み直して shop・host が落ちるので Link（審査 1.2.2） */}
+            <Link to="/app/plan" style={{ marginLeft: "8px", color: "#2c6ecb", fontWeight: 600 }}>料金プランで変更する</Link>
           </span>
         </div>
       )}

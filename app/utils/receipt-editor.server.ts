@@ -7,13 +7,14 @@ import { normalizeReservationReceiptSettings } from "../services/reservationRece
 import { normalizeOutboundReceiptSettings } from "../services/outboundRequestReceipt";
 import { DEFAULT_OUTBOUND_REQUEST_POLICY } from "../../extensions/common/outboundRequests.js";
 import { redirect } from "react-router";
+import { appPathKeepingEmbeddedParams } from "./embedded-redirect";
 export async function receiptEditorContext(request: Request) {
   const reservationEnabled = reservationsEnabled(), outboundEnabled = outboundRequestsEnabled();
   if (!reservationEnabled && !outboundEnabled) throw new Response("Not found", { status: 404 });
   const { session, admin } = await authenticate.admin(request);
   const check = async (feature: "reservation" | "outboundRequest", enabled: boolean) => enabled && (await checkShopFeatureAccess({ shop: session.shop, feature, getAdmin: () => admin })).access === "allowed";
   const [reservation, outbound] = await Promise.all([check("reservation", reservationEnabled), check("outboundRequest", outboundEnabled)]);
-  if (!reservation && !outbound) throw redirect("/app/plan?required=" + (reservationEnabled ? "reservation" : "outboundRequest"));
+  if (!reservation && !outbound) throw redirect(appPathKeepingEmbeddedParams("/app/plan?required=" + (reservationEnabled ? "reservation" : "outboundRequest"), request.url));
   return { shop: session.shop, reservation, outbound };
 }
 export async function loadReceiptEditor(context: { shop: string; reservation: boolean; outbound: boolean }) {

@@ -10,6 +10,7 @@ import {
 } from "../../extensions/common/planAccess.js";
 import type { PlanAccess, PlanFeature } from "./shop-plan.server";
 import { checkShopFeatureAccess } from "./shop-plan.server";
+import { appPathKeepingEmbeddedParams } from "./embedded-redirect";
 
 type AdminGraphql = {
   graphql: (q: string, opts?: { variables?: Record<string, unknown> }) => Promise<Response>;
@@ -30,7 +31,7 @@ export async function adminPlanRedirect(
   if (!f) return null;
   const { access } = await checkShopFeatureAccess({ shop: String(shop ?? ""), feature: f, getAdmin: () => admin });
   if (access === "allowed") return null;
-  return redirect(`/app/plan?required=${encodeURIComponent(f)}`);
+  return redirect(appPathKeepingEmbeddedParams(`/app/plan?required=${encodeURIComponent(f)}`, request.url));
 }
 
 /** POS へ返す止めたときの中身（UI_RULES 5章: 何が起きたか＋どうすればいいか） */
