@@ -254,19 +254,15 @@ describe("POS 出庫の作成（チェックポイントと @idempotent）", () 
   });
 
   it("断られた（userErrors）→ 回が増えてチェックポイントに残る → 次の再確定は違うキー", async () => {
-    let n = 0;
-    const sh = fakeShopify({
-      reply: (c) => (c.name === "CreateTransferReady" && n++ === 0 ? userErr("inventoryTransferCreateAsReadyToShip", "Quantity is invalid") : null),
-    });
-    // 1 回目: READY が断られ、代わりの下書き（B）も断られる
+    const sh = fakeShopify();
+    // 1 回目: READY が業務の理由で断られる。代わりの下書き（B）へは進まない（#188 の見直しの P2）
     const sh2 = fakeShopify({ reply: (c) => (c.name !== "OutboundCpTransfers" ? userErr(c.name === "CreateTransfer" ? "inventoryTransferCreate" : "inventoryTransferCreateAsReadyToShip") : null) });
     await assert.rejects(runCreate(sh2, items(2)), /failed/);
     const saved = store.get(cp.OUTBOUND_CREATE_CHECKPOINT_KEY);
     assert.deepEqual(oi.getCheckpointRounds(saved, 0), { transfer: 1, shipment: 0 });
-    // 段 A と B は違うキー
     const [a1] = keysOf(sh2, "CreateTransferReady");
-    const [b1] = keysOf(sh2, "CreateTransfer");
-    assert.notEqual(a1, b1);
+    assert.ok(a1);
+    assert.equal(keysOf(sh2, "CreateTransfer").length, 0);
     // 2 回目は新しい回 → 新しいキー
     await runCreate(sh, items(2));
     const a2 = keysOf(sh, "CreateTransferReady")[0];
@@ -926,6 +922,17 @@ describe("ModalOutbound.jsx の配線（読むだけ）", () => {
   });
   it("READY の代わりの道は shouldFallbackToDraftForReady で見分ける（@idempotent の返事では進まない）", () => {
     assert.match(src, /if \(shouldFallbackToDraftForReady\(e\)\)/);
+  });
+  it("READY の代わりの道へ進むのは「mutation が API に無い」とはっきり言われたときだけ（#188 の見直しの P2）", () => {
+    const yes = (m) => assert.equal(oi.shouldFallbackToDraftForReady(new Error(m)), true, m);
+    const no = (m) => assert.equal(oi.shouldFallbackToDraftForReady(new Error(m)), false, m);
+    yes("Field 'inventoryTransferCreateAsReadyToShip' doesn't exist on type 'Mutation'");
+    yes("inventoryTransferCreateAsReadyToShip: undefinedField");
+    // A が通ったあとの JS の例外・名前入りの業務の断り・時間切れでは進まない（進むと 2 本目ができうる）
+    no("Cannot read properties of undefined (reading 'inventoryTransfer')");
+    no("inventoryTransferCreateAsReadyToShip: 在庫が足りません");
+    no("Field input.lineItems is invalid");
+    no("timeout");
   });
   it("配送を作る動きは createsShipment（注意のため）。今ある Shipment は状態を見てから発送済みにする", () => {
     assert.equal((src.match(/createsShipment: true \}/g) ?? []).length, 3);

@@ -187,13 +187,18 @@ export async function sendOutboundIdempotent({
 
 /**
  * READY で作れなかったときに、下書きで作って READY にする代わりの道（B）へ進んでよいか。
- * 前と同じ見分け（mutation の名前・Field・undefined が文にある）に、「@idempotent の返事のときは進まない」を足した。
+ * 「mutation が API に無い」とはっきり言われたときだけ進む。@idempotent の返事（処理中・中身の違い）でも進まない。
  * 処理中・中身の違いのときに代わりの道へ進むと、前の READY が通っていたら二重の在庫移動になる。
  */
 export function shouldFallbackToDraftForReady(e) {
   if (isOutboundIdempotencyError(e)) return false;
   const msg = String(e?.message ?? e);
-  return msg.includes("inventoryTransferCreateAsReadyToShip") || msg.includes("Field") || msg.includes("undefined");
+  // 拡張は全部 2026-01 で、inventoryTransferCreateAsReadyToShip はある。代わりの道へ進むのは
+  // 「その mutation が API に無い」とはっきり言われたときだけにする（#188 の見直しの P2）。
+  // 前は「Field」「undefined」や mutation の名前が文にあるだけで進んでいたので、A が通ったあとの
+  // JS の例外や、名前入りの業務の断りでも B へ進み、段が違う（＝キーが違う）2 本目の Transfer ができうた。
+  return /Field '?inventoryTransferCreateAsReadyToShip'? doesn't exist on type '?Mutation'?/.test(msg)
+    || (msg.includes("inventoryTransferCreateAsReadyToShip") && /undefinedField/.test(msg));
 }
 
 /**
