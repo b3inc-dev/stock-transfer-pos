@@ -218,6 +218,44 @@ describe("受け取り（receiveShipmentIdempotent）", () => {
     assert.equal(s.lines[L1].accepted, 2);
   });
 
+  it("はっきり断られたあと同じ中身で押し直す → 回に .rej1 が付いた新しいキー → 前の断りが返らずに受け取れる（#187 の見直しの P2）", async () => {
+    sr.resetShipmentReceiveRejectionsForTest();
+    let blocked = true;
+    // Shopify のふり: 同じキーなら前の断りをそのまま返す
+    const rejectedKeys = new Set();
+    const s = fakeShopify({
+      reply: (n, v) => {
+        if (rejectedKeys.has(v.idempotencyKey)) return userErr("ITEM_NOT_STOCKED_AT_LOCATION", "The item is not stocked at the location");
+        if (blocked) {
+          rejectedKeys.add(v.idempotencyKey);
+          return userErr("ITEM_NOT_STOCKED_AT_LOCATION", "The item is not stocked at the location");
+        }
+        return null;
+      },
+    });
+    const o = op(s.readLines());
+    const items = [{ shipmentLineItemId: L1, quantity: 2 }];
+    const send = () => sr.receiveShipmentIdempotent({ adminGraphql: s.adminGraphql, shipmentId: SHIP, items, op: o, stage: "receive_v2", round: "ns1" });
+    await assert.rejects(send(), /not stocked/);
+    blocked = false; // ほかの道で有効化が通った
+    await send(); // 伝票の数は変わっていない（指紋も明細も同じ）が、断られた回数でキーが変わる
+    assert.notEqual(s.calls[0].key, s.calls[1].key);
+    assert.equal(s.calls[1].key, sr.buildShipmentReceiveKey(o, { stage: "receive_v2", items: [{ ...items[0], reason: "ACCEPTED" }], round: "ns1", rejections: 1 }));
+    assert.equal(s.lines[L1].accepted, 2);
+  });
+
+  it("通信の失敗・処理中・中身の違いでは回を増やさない（結果が分からないので同じキー）", async () => {
+    sr.resetShipmentReceiveRejectionsForTest();
+    const s = fakeShopify({ reply: (n) => (n === 0 ? "drop" : null) });
+    const o = op(s.readLines());
+    const items = [{ shipmentLineItemId: L1, quantity: 1 }];
+    const send = () => sr.receiveShipmentIdempotent({ adminGraphql: s.adminGraphql, shipmentId: SHIP, items, op: o });
+    await assert.rejects(send(), /timeout/);
+    await send();
+    assert.equal(s.calls[0].key, s.calls[1].key);
+    assert.equal(s.lines[L1].accepted, 1);
+  });
+
   it("op を渡さない呼び出し → 呼ぶたびに違うキー（今と同じ動き）", async () => {
     const s = fakeShopify();
     const items = [{ shipmentLineItemId: L1, quantity: 1 }];

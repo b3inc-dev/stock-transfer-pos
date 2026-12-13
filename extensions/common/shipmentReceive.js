@@ -10,7 +10,7 @@
  *   - 段: `receive_v2`（reason 付き）・`receive_v2b`（reason なしで送り直す）・`receive_capped`（予定を超えた分を外して送り直す）・
  *     `reject`（不足分の拒否）。reason なしで送り直すときは `<段>_b`（`receive_v2` だけは `receive_v2b`）
  *   - チャンク: 250 件ずつ `i/n`
- *   - 回: 呼び出し側の回（`main`、在庫が無いと断られて有効化したあとは `ns1`）+ `.` + **送る明細の指紋**
+ *   - 回: 呼び出し側の回（`main`、在庫が無いと断られて有効化したあとは `ns1`）+（はっきり断られたあとは `.rejN`）+ `.` + **送る明細の指紋**
  * - 前は毎回まず `inventoryShipmentReceiveItems` を試していた（2026-01 に無い mutation で、毎回エラーになってから
  *   `inventoryShipmentReceive` に進んでいた）。その道は消した。
  * - 守りは足すだけ: 送る数は「受け取りたい数 − もう受け取った数」の差分（呼び出し側）、確定のあとの伝票の読み直しが
@@ -108,15 +108,53 @@ export function buildShipmentReceiveOperation({ kind, shipmentId, readLines, sho
 }
 
 /** キー（UUID v5） */
-export function buildShipmentReceiveKey(op, { stage, chunk = "1/1", items, round = "main" }) {
+export function buildShipmentReceiveKey(op, { stage, chunk = "1/1", items, round = "main", rejections = 0 }) {
+  const n = Math.max(0, Math.floor(Number(rejections) || 0));
+  const base = `${clip(round) || "main"}${n > 0 ? `.rej${n}` : ""}`;
   return buildIdempotencyKey({
     shop: op.shop,
     kind: op.kind,
     operationId: op.operationId,
     stage,
     chunk,
-    round: `${clip(round) || "main"}.${buildReceiveItemsFingerprint(items) || "-"}`,
+    round: `${base}.${buildReceiveItemsFingerprint(items) || "-"}`,
   });
+}
+
+/**
+ * はっきり断られた回数（同じ操作・段・チャンク・回・明細ごと）。#187 の見直しの P2。
+ * 同じキーで送り直すと Shopify が前の断りをそのまま返すことがあるので（設計 3 章）、断られるたびに回に `.rejN` を足す
+ * （有効化の activateIdempotency.js と同じ）。はっきりした断りは何も書かれていないので、新しいキーで送っても二重にならない。
+ * 通信の失敗・処理中・中身の違いでは増やさない（結果が分からないので同じキーのまま）。
+ * 画面（拡張）が開いている間だけ覚える。閉じると 0 に戻る（そのときは前と同じ。伝票の読み直しで指紋が変われば別のキーになる）。
+ */
+const receiveRejections = new Map();
+const MAX_REMEMBERED_REJECTIONS = 500;
+
+function rejectionSlot(op, { stage, chunk, items, round }) {
+  return [op.shop, op.kind, op.operationId, stage, chunk, clip(round) || "main", buildReceiveItemsFingerprint(items) || "-"].join("|");
+}
+
+function rejectionsFor(op, parts) {
+  return receiveRejections.get(rejectionSlot(op, parts)) || 0;
+}
+
+function noteRejection(op, parts) {
+  const slot = rejectionSlot(op, parts);
+  const n = (receiveRejections.get(slot) || 0) + 1;
+  receiveRejections.delete(slot); // 新しい順に並べ直す（古いものから消す）
+  receiveRejections.set(slot, n);
+  while (receiveRejections.size > MAX_REMEMBERED_REJECTIONS) receiveRejections.delete(receiveRejections.keys().next().value);
+}
+
+/** 試験用: 覚えている断りの回数を消す */
+export function resetShipmentReceiveRejectionsForTest() {
+  receiveRejections.clear();
+}
+
+/** はっきりした断り（userErrors）で投げられたか。sendOne が印を付ける */
+export function isShipmentReceiveRejection(e) {
+  return Boolean(e && e.shipmentReceiveRejected === true);
 }
 
 export class ShipmentReceiveIdempotencyError extends Error {
@@ -205,7 +243,13 @@ async function sendOne({ adminGraphql, assertNoUserErrors, shipmentId, lineItems
       await delay(waitMs);
       continue;
     }
-    assertNoUserErrors(payload, "inventoryShipmentReceive");
+    const hasUserErrors = Array.isArray(payload?.userErrors) && payload.userErrors.length > 0;
+    try {
+      assertNoUserErrors(payload, "inventoryShipmentReceive");
+    } catch (e) {
+      if (hasUserErrors && e && typeof e === "object") e.shipmentReceiveRejected = true;
+      throw e;
+    }
     return payload?.inventoryShipment ?? null;
   }
 }
@@ -259,22 +303,15 @@ export async function receiveShipmentIdempotent({
     const chunk = formatIdempotencyChunk(ci, total);
     const common = { adminGraphql, assertNoUserErrors, shipmentId, delaysMs: concurrentDelaysMs, budgetMs, startedAt };
     try {
+      const mainParts = { stage, chunk, items: slice, round };
       try {
-        last = await sendOne({
-          ...common,
-          lineItems: slice,
-          key: buildShipmentReceiveKey(operation, { stage, chunk, items: slice, round }),
-        });
+        last = await sendOneCounting(operation, mainParts, { ...common, lineItems: slice });
       } catch (e) {
         // reason が未対応の API の版なら、reason 無しで送り直す（中身が違うので段を分ける）
         const msg = String(e?.message ?? e);
         if (!(e instanceof ShipmentReceiveIdempotencyError) && /reason/i.test(msg) && /(not defined by type|Unknown field|invalid)/i.test(msg)) {
           const noReason = slice.map(({ shipmentLineItemId, quantity }) => ({ shipmentLineItemId, quantity }));
-          last = await sendOne({
-            ...common,
-            lineItems: noReason,
-            key: buildShipmentReceiveKey(operation, { stage: noReasonStage(stage), chunk, items: noReason, round }),
-          });
+          last = await sendOneCounting(operation, { stage: noReasonStage(stage), chunk, items: noReason, round }, { ...common, lineItems: noReason });
         } else {
           throw e;
         }
@@ -288,6 +325,17 @@ export async function receiveShipmentIdempotent({
     for (const x of slice) received.push({ ...x });
   }
   return last;
+}
+
+/** 断られた回数を回に足して送り、はっきり断られたら回数を増やす */
+async function sendOneCounting(operation, parts, args) {
+  const key = buildShipmentReceiveKey(operation, { ...parts, rejections: rejectionsFor(operation, parts) });
+  try {
+    return await sendOne({ ...args, key });
+  } catch (e) {
+    if (isShipmentReceiveRejection(e)) noteRejection(operation, parts);
+    throw e;
+  }
 }
 
 function compareText(a, b) {
