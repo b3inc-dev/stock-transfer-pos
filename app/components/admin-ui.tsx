@@ -315,7 +315,7 @@ export const adminCss = `
   .Admin-form tbody th { width: 40%; }
   .Admin-form code { font-size: 13px; background: #f6f6f7; border-radius: 4px; padding: 0 4px; overflow-wrap: anywhere; }
   .Admin-form article { border-top: 1px solid #e1e3e5; padding-top: 12px; margin-top: 12px; }
-  .Admin-form a { color: #2c6ecb; }
+  .Admin-form a:not(.Admin-primary):not(.Admin-secondary) { color: #2c6ecb; }
   .Admin-body p[role=status], .Admin-body [role=alert]:not(.Admin-status) {
     padding: 10px 12px; border-radius: 6px; font-size: 13px; color: #202223; line-height: 1.4; margin: 0 0 12px;
     background: #f1f8f5; border: 1px solid #008060;
