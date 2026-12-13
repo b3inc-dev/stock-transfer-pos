@@ -7,6 +7,7 @@ import { renderConfiguredOutboundRequestReceipt } from "../services/outboundRequ
 import { advanceRequest, beginRequest, canonicalLines, changeRequest, getRequest, getRequestPolicy, outboundRequestsEnabled, outboundPublicMessage, previewRequest, reconcileRequest, requestError, requestProducts, requestQuery, shippingSettings, type RequestLine, type RequestRow } from "../utils/outbound-requests.server";
 
 import { catalogPage } from "../utils/outbound-request-products.server";
+import { outboundFailureLogLine, outboundFailureStatus } from "../utils/outbound-request-failure-log";
 import { buildVariantSearchQuery } from "../../extensions/common/variantSearch.js";
 
 const headers = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "POST, GET, OPTIONS", "Access-Control-Allow-Headers": "Authorization, Content-Type", "Cache-Control": "private, no-store" };
@@ -35,7 +36,9 @@ async function context(request: Request, locationId: string, recovery?: { comman
 }
 function failure(error: unknown) {
   if (error instanceof Response) return error;
-  return json({ ok: false, error: outboundPublicMessage(error) }, error instanceof Error && "status" in error ? Number(error.status) : error instanceof Error && "code" in error && error.code === "OUTBOUND_VALIDATION" ? 400 : 500);
+  const status = outboundFailureStatus(error);
+  if (status >= 500) console.error(outboundFailureLogLine(error, status));
+  return json({ ok: false, error: outboundPublicMessage(error) }, status);
 }
 export async function loader({ request }: LoaderFunctionArgs) {
   if (request.method === "OPTIONS") return new Response(null, { status: 204, headers });
