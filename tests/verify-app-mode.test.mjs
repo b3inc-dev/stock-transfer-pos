@@ -90,7 +90,10 @@ describe("package.json の deploy スクリプト", () => {
       const verifyAt = s.indexOf(`verify-app-mode.js ${toml}`);
       const deployAt = s.indexOf(`shopify app deploy --config ${toml}`);
       assert.ok(setAt >= 0 && verifyAt > setAt && deployAt > verifyAt, s);
-      assert.ok(s.endsWith(`shopify app deploy --config ${toml} --allow-updates`), s);
+      assert.ok(s.endsWith(`shopify app deploy --config ${toml}`), s);
+      // --allow-updates は Shopify CLI 3.89 から。古い CLI では「Nonexistent flag」で止まるので付けない
+      // （確かめの問いは配備する人がその場で答える。12/9 pos-stock-ciara-274 の配備で止まった）
+      assert.ok(!/--allow-updates|--allow-deletes|--force/.test(s), s);
       // && でつないでいる（見張りが止めたら deploy まで行かない）
       assert.ok(!/;|\|\|/.test(s), s);
     });

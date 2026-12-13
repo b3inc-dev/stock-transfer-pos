@@ -1,3 +1,5 @@
+// 起動時に Shopify への接続の見切り（250ms）を延ばす。ほかの import より先に読む。
+import "./utils/connect-attempt-timeout";
 import { PassThrough } from "stream";
 import { renderToPipeableStream } from "react-dom/server";
 import { ServerRouter } from "react-router";
