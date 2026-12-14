@@ -256,7 +256,7 @@ describe("受け取り（receiveShipmentIdempotent）", () => {
     assert.equal(s.lines[L1].accepted, 1);
   });
 
-  it("断られた回数は POS の保存場所に残り、拡張を開き直しても続きから数える。24 時間より古い数えは捨てる（#187 の見直しの P3）", async () => {
+  it("断られた回数は POS の保存場所に残り、拡張を開き直しても続きから数える。48 時間より古い数えは捨てる（#187 の見直しの P3）", async () => {
     const saved = new Map();
     const prevShopify = globalThis.shopify;
     globalThis.shopify = { storage: { get: async (k) => saved.get(k) ?? null, set: async (k, v) => void saved.set(k, structuredClone(v)) } };
@@ -284,9 +284,9 @@ describe("受け取り（receiveShipmentIdempotent）", () => {
       assert.notEqual(s.calls[0].key, s.calls[1].key);
       assert.equal(s.lines[L1].accepted, 2);
 
-      // 24 時間より古い数えは使わない（キーは 24 時間しか効かない）
+      // 48 時間より古い数えは使わない（最後の断りのあとの .rejN のキーが Shopify で切れたあと）
       const old = saved.get(sr.RECEIVE_REJECTIONS_STORAGE_KEY);
-      old.entries[0][1].at = Date.now() - 25 * 60 * 60 * 1000;
+      old.entries[0][1].at = Date.now() - 49 * 60 * 60 * 1000;
       saved.set(sr.RECEIVE_REJECTIONS_STORAGE_KEY, old);
       sr.resetShipmentReceiveRejectionsForTest();
       const k0 = sr.buildShipmentReceiveKey(o, { stage: "receive_v2", items: [{ ...items[0], reason: "ACCEPTED" }], round: "main" });
@@ -312,7 +312,36 @@ describe("受け取り（receiveShipmentIdempotent）", () => {
       }
       const entries = saved.get(sr.RECEIVE_REJECTIONS_STORAGE_KEY).entries;
       assert.equal(entries.length, 500);
-      assert.ok(!entries.some(([slot]) => slot.endsWith(`${L1}:1:ACCEPTED`) || slot.includes(`|${L1}:1:`)));
+      const first = sr.buildReceiveRejectionSlot(o, { stage: "receive_v2", chunk: "1/1", items: [{ shipmentLineItemId: L1, quantity: 1, reason: "ACCEPTED" }], round: "main" });
+      const last = sr.buildReceiveRejectionSlot(o, { stage: "receive_v2", chunk: "1/1", items: [{ shipmentLineItemId: L1, quantity: 501, reason: "ACCEPTED" }], round: "main" });
+      assert.ok(!entries.some(([slot]) => slot === first));
+      assert.ok(entries.some(([slot]) => slot === last));
+    } finally {
+      globalThis.shopify = prevShopify;
+      sr.resetShipmentReceiveRejectionsForTest();
+    }
+  });
+
+  it("保存の大きさは明細の数によらない（枠は UUID）。250 明細の断りが 500 件でも 100 KB 未満", async () => {
+    const big = Array.from({ length: 250 }, (_, i) => ({ shipmentLineItemId: `gid://shopify/InventoryShipmentLineItem/${1000000000 + i}`, quantity: 3, reason: "ACCEPTED" }));
+    const o = op([]);
+    const slot = sr.buildReceiveRejectionSlot(o, { stage: "receive_v2", chunk: "1/1", items: big, round: "main" });
+    assert.ok(isUuidV5(slot));
+    const entries = Array.from({ length: 500 }, (_, i) => [sr.buildReceiveRejectionSlot(o, { stage: "receive_v2", chunk: "1/1", items: big, round: `r${i}` }), { n: 3, at: Date.now() }]);
+    assert.ok(JSON.stringify({ v: 1, entries }).length < 100 * 1024);
+  });
+
+  it("保存の読み書きが返らなくても確定は止まらない（2 秒で先へ進む）", async () => {
+    const prevShopify = globalThis.shopify;
+    globalThis.shopify = { storage: { get: () => new Promise(() => {}), set: () => new Promise(() => {}) } };
+    try {
+      sr.resetShipmentReceiveRejectionsForTest();
+      const s = fakeShopify();
+      const o = op(s.readLines());
+      const t0 = Date.now();
+      await sr.receiveShipmentIdempotent({ adminGraphql: s.adminGraphql, shipmentId: SHIP, items: [{ shipmentLineItemId: L1, quantity: 1 }], op: o });
+      assert.ok(Date.now() - t0 < 5000);
+      assert.equal(s.lines[L1].accepted, 1);
     } finally {
       globalThis.shopify = prevShopify;
       sr.resetShipmentReceiveRejectionsForTest();
