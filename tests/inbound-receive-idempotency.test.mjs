@@ -256,6 +256,80 @@ describe("受け取り（receiveShipmentIdempotent）", () => {
     assert.equal(s.lines[L1].accepted, 1);
   });
 
+  it("断られた回数は POS の保存場所に残り、拡張を開き直しても続きから数える。24 時間より古い数えは捨てる（#187 の見直しの P3）", async () => {
+    const saved = new Map();
+    const prevShopify = globalThis.shopify;
+    globalThis.shopify = { storage: { get: async (k) => saved.get(k) ?? null, set: async (k, v) => void saved.set(k, structuredClone(v)) } };
+    try {
+      sr.resetShipmentReceiveRejectionsForTest();
+      const rejectedKeys = new Set();
+      let blocked = true;
+      const s = fakeShopify({
+        reply: (n, v) => {
+          if (blocked || rejectedKeys.has(v.idempotencyKey)) {
+            rejectedKeys.add(v.idempotencyKey);
+            return userErr("ITEM_NOT_STOCKED_AT_LOCATION", "The item is not stocked at the location");
+          }
+          return null;
+        },
+      });
+      const o = op(s.readLines());
+      const items = [{ shipmentLineItemId: L1, quantity: 2 }];
+      const send = () => sr.receiveShipmentIdempotent({ adminGraphql: s.adminGraphql, shipmentId: SHIP, items, op: o });
+      await assert.rejects(send(), /not stocked/);
+      assert.ok(saved.get(sr.RECEIVE_REJECTIONS_STORAGE_KEY)?.entries?.length === 1);
+      sr.resetShipmentReceiveRejectionsForTest(); // 拡張を開き直した
+      blocked = false;
+      await send();
+      assert.notEqual(s.calls[0].key, s.calls[1].key);
+      assert.equal(s.lines[L1].accepted, 2);
+
+      // 24 時間より古い数えは使わない（キーは 24 時間しか効かない）
+      const old = saved.get(sr.RECEIVE_REJECTIONS_STORAGE_KEY);
+      old.entries[0][1].at = Date.now() - 25 * 60 * 60 * 1000;
+      saved.set(sr.RECEIVE_REJECTIONS_STORAGE_KEY, old);
+      sr.resetShipmentReceiveRejectionsForTest();
+      const k0 = sr.buildShipmentReceiveKey(o, { stage: "receive_v2", items: [{ ...items[0], reason: "ACCEPTED" }], round: "main" });
+      const s2 = fakeShopify();
+      await sr.receiveShipmentIdempotent({ adminGraphql: s2.adminGraphql, shipmentId: SHIP, items, op: o });
+      assert.equal(s2.calls[0].key, k0);
+    } finally {
+      globalThis.shopify = prevShopify;
+      sr.resetShipmentReceiveRejectionsForTest();
+    }
+  });
+
+  it("覚える数えは 500 件まで。古いものから消える", async () => {
+    const saved = new Map();
+    const prevShopify = globalThis.shopify;
+    globalThis.shopify = { storage: { get: async (k) => saved.get(k) ?? null, set: async (k, v) => void saved.set(k, v) } };
+    try {
+      sr.resetShipmentReceiveRejectionsForTest();
+      const s = fakeShopify({ reply: () => userErr("INVALID_QUANTITY", "Quantity exceeds unreceived quantity") });
+      const o = op(s.readLines());
+      for (let q = 1; q <= 501; q++) {
+        await assert.rejects(sr.receiveShipmentIdempotent({ adminGraphql: s.adminGraphql, shipmentId: SHIP, items: [{ shipmentLineItemId: L1, quantity: q }], op: o }));
+      }
+      const entries = saved.get(sr.RECEIVE_REJECTIONS_STORAGE_KEY).entries;
+      assert.equal(entries.length, 500);
+      assert.ok(!entries.some(([slot]) => slot.endsWith(`${L1}:1:ACCEPTED`) || slot.includes(`|${L1}:1:`)));
+    } finally {
+      globalThis.shopify = prevShopify;
+      sr.resetShipmentReceiveRejectionsForTest();
+    }
+  });
+
+  it("処理中・中身の違いでは断られた回数を増やさない", async () => {
+    sr.resetShipmentReceiveRejectionsForTest();
+    const s = fakeShopify({ reply: (n) => (n === 0 ? userErr("IDEMPOTENCY_KEY_PARAMETER_MISMATCH") : null) });
+    const o = op(s.readLines());
+    const items = [{ shipmentLineItemId: L1, quantity: 1 }];
+    const send = () => sr.receiveShipmentIdempotent({ adminGraphql: s.adminGraphql, shipmentId: SHIP, items, op: o, concurrentDelaysMs: FAST });
+    await assert.rejects(send(), (e) => e.idempotencyIssue === "mismatch");
+    await send();
+    assert.equal(s.calls[0].key, s.calls[1].key);
+  });
+
   it("op を渡さない呼び出し → 呼ぶたびに違うキー（今と同じ動き）", async () => {
     const s = fakeShopify();
     const items = [{ shipmentLineItemId: L1, quantity: 1 }];
