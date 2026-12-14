@@ -122,34 +122,95 @@ export function buildShipmentReceiveKey(op, { stage, chunk = "1/1", items, round
 }
 
 /**
- * はっきり断られた回数（同じ操作・段・チャンク・回・明細ごと）。#187 の見直しの P2。
+ * はっきり断られた回数（同じ操作・段・チャンク・回・明細ごと）。#187 の見直しの P2・P3。
  * 同じキーで送り直すと Shopify が前の断りをそのまま返すことがあるので（設計 3 章）、断られるたびに回に `.rejN` を足す
  * （有効化の activateIdempotency.js と同じ）。はっきりした断りは何も書かれていないので、新しいキーで送っても二重にならない。
  * 通信の失敗・処理中・中身の違いでは増やさない（結果が分からないので同じキーのまま）。
- * 画面（拡張）が開いている間だけ覚える。閉じると 0 に戻る（そのときは前と同じ。伝票の読み直しで指紋が変われば別のキーになる）。
+ * 回数は POS の `SHOPIFY.storage`（＋ localStorage）にも保存し、拡張を開き直しても続きから数える（出庫のチェックポイントと同じ）。
+ * キーは 24 時間しか効かないので、24 時間より古い数えは捨てる。多くても 500 件まで（古いものから消す）。
  */
-const receiveRejections = new Map();
+export const RECEIVE_REJECTIONS_STORAGE_KEY = "pos_stock_receive_rejections_v1";
 const MAX_REMEMBERED_REJECTIONS = 500;
+const REJECTION_TTL_MS = 24 * 60 * 60 * 1000;
+/** slot → { n, at } */
+let receiveRejections = null;
+
+async function rejectionStorageGet() {
+  const SHOPIFY = globalThis?.shopify;
+  try {
+    if (SHOPIFY?.storage?.get) {
+      const v = await SHOPIFY.storage.get(RECEIVE_REJECTIONS_STORAGE_KEY);
+      if (v != null && v !== "") return v;
+    }
+  } catch (_) {
+    // 読めなければ localStorage を見る
+  }
+  try {
+    const raw = globalThis?.localStorage?.getItem?.(RECEIVE_REJECTIONS_STORAGE_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+async function rejectionStorageSet(value) {
+  const SHOPIFY = globalThis?.shopify;
+  try {
+    if (SHOPIFY?.storage?.set) await SHOPIFY.storage.set(RECEIVE_REJECTIONS_STORAGE_KEY, value);
+  } catch (_) {
+    // 保存できなくても、画面にいる間は覚えている
+  }
+  try {
+    globalThis?.localStorage?.setItem?.(RECEIVE_REJECTIONS_STORAGE_KEY, JSON.stringify(value));
+  } catch (_) {
+    // 同上
+  }
+}
+
+async function loadRejections() {
+  if (receiveRejections) return receiveRejections;
+  const map = new Map();
+  const saved = await rejectionStorageGet();
+  const now = Date.now();
+  const entries = Array.isArray(saved?.entries) ? saved.entries : [];
+  for (const e of entries) {
+    const slot = typeof e?.[0] === "string" ? e[0] : null;
+    const n = Math.floor(Number(e?.[1]?.n) || 0);
+    const at = Number(e?.[1]?.at) || 0;
+    if (slot && n > 0 && now - at < REJECTION_TTL_MS) map.set(slot, { n, at });
+  }
+  // 読んでいる間にほかの呼び出しが入れていたら、そちらを残す
+  if (!receiveRejections) receiveRejections = map;
+  return receiveRejections;
+}
 
 function rejectionSlot(op, { stage, chunk, items, round }) {
   return [op.shop, op.kind, op.operationId, stage, chunk, clip(round) || "main", buildReceiveItemsFingerprint(items) || "-"].join("|");
 }
 
-function rejectionsFor(op, parts) {
-  return receiveRejections.get(rejectionSlot(op, parts)) || 0;
+async function rejectionsFor(op, parts) {
+  const map = await loadRejections();
+  const e = map.get(rejectionSlot(op, parts));
+  if (!e) return 0;
+  if (Date.now() - e.at >= REJECTION_TTL_MS) return 0;
+  return e.n;
 }
 
-function noteRejection(op, parts) {
+async function noteRejection(op, parts) {
+  const map = await loadRejections();
   const slot = rejectionSlot(op, parts);
-  const n = (receiveRejections.get(slot) || 0) + 1;
-  receiveRejections.delete(slot); // 新しい順に並べ直す（古いものから消す）
-  receiveRejections.set(slot, n);
-  while (receiveRejections.size > MAX_REMEMBERED_REJECTIONS) receiveRejections.delete(receiveRejections.keys().next().value);
+  const prev = map.get(slot);
+  const n = (prev && Date.now() - prev.at < REJECTION_TTL_MS ? prev.n : 0) + 1;
+  map.delete(slot); // 新しい順に並べ直す（古いものから消す）
+  map.set(slot, { n, at: Date.now() });
+  while (map.size > MAX_REMEMBERED_REJECTIONS) map.delete(map.keys().next().value);
+  // 店員が押し直す前に保存し終える
+  await rejectionStorageSet({ v: 1, entries: [...map.entries()] });
 }
 
 /** 試験用: 覚えている断りの回数を消す */
 export function resetShipmentReceiveRejectionsForTest() {
-  receiveRejections.clear();
+  receiveRejections = null;
 }
 
 /** はっきりした断り（userErrors）で投げられたか。sendOne が印を付ける */
@@ -329,11 +390,11 @@ export async function receiveShipmentIdempotent({
 
 /** 断られた回数を回に足して送り、はっきり断られたら回数を増やす */
 async function sendOneCounting(operation, parts, args) {
-  const key = buildShipmentReceiveKey(operation, { ...parts, rejections: rejectionsFor(operation, parts) });
+  const key = buildShipmentReceiveKey(operation, { ...parts, rejections: await rejectionsFor(operation, parts) });
   try {
     return await sendOne({ ...args, key });
   } catch (e) {
-    if (isShipmentReceiveRejection(e)) noteRejection(operation, parts);
+    if (isShipmentReceiveRejection(e)) await noteRejection(operation, parts);
     throw e;
   }
 }
