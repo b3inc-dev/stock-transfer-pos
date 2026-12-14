@@ -32,7 +32,7 @@
  *   呼び出し側は、入った分（receivedItems）を履歴に残し、投げ直して伝票を読み直させる（receiveReloadGate.js）。
  *   docs/STATE_MACHINE.md §7「入庫の受け取りの 250 分割の途中失敗」。
  */
-import { buildIdempotencyKey, formatIdempotencyChunk } from "./idempotencyKey.js";
+import { buildIdempotencyKey, formatIdempotencyChunk, uuidV5 } from "./idempotencyKey.js";
 
 export const SHIPMENT_RECEIVE_LINE_ITEMS_MAX = 250;
 export const INBOUND_RECEIVE_KIND = "inbound_receive";
@@ -127,11 +127,25 @@ export function buildShipmentReceiveKey(op, { stage, chunk = "1/1", items, round
  * （有効化の activateIdempotency.js と同じ）。はっきりした断りは何も書かれていないので、新しいキーで送っても二重にならない。
  * 通信の失敗・処理中・中身の違いでは増やさない（結果が分からないので同じキーのまま）。
  * 回数は POS の `SHOPIFY.storage`（＋ localStorage）にも保存し、拡張を開き直しても続きから数える（出庫のチェックポイントと同じ）。
- * キーは 24 時間しか効かないので、24 時間より古い数えは捨てる。多くても 500 件まで（古いものから消す）。
+ * 枠は材料の UUID v5（36 文字）で持つので、1 件は 80 バイトほど・500 件でも 40 KB ほど（POS の保存の 1 つの値の上限より十分小さい）。
+ * キーは 24 時間しか効かないが、最後の断りのあとに送った `.rejN` のキーもしばらく効くので、48 時間より古い数えだけ捨てる。
+ * 多くても 500 件まで（古いものから消す）。保存の読み書きが 2 秒で返らなければ待たずに進む（確定を止めない）。
  */
 export const RECEIVE_REJECTIONS_STORAGE_KEY = "pos_stock_receive_rejections_v1";
 const MAX_REMEMBERED_REJECTIONS = 500;
-const REJECTION_TTL_MS = 24 * 60 * 60 * 1000;
+const REJECTION_TTL_MS = 48 * 60 * 60 * 1000;
+const REJECTION_STORAGE_TIMEOUT_MS = 2000;
+
+/** 保存の読み書きが返らないときに確定を止めない */
+function withStorageTimeout(promise) {
+  let timer;
+  return Promise.race([
+    Promise.resolve(promise).finally(() => clearTimeout(timer)),
+    new Promise((resolve) => {
+      timer = setTimeout(() => resolve(null), REJECTION_STORAGE_TIMEOUT_MS);
+    }),
+  ]);
+}
 /** slot → { n, at } */
 let receiveRejections = null;
 
@@ -139,7 +153,7 @@ async function rejectionStorageGet() {
   const SHOPIFY = globalThis?.shopify;
   try {
     if (SHOPIFY?.storage?.get) {
-      const v = await SHOPIFY.storage.get(RECEIVE_REJECTIONS_STORAGE_KEY);
+      const v = await withStorageTimeout(SHOPIFY.storage.get(RECEIVE_REJECTIONS_STORAGE_KEY));
       if (v != null && v !== "") return v;
     }
   } catch (_) {
@@ -156,7 +170,7 @@ async function rejectionStorageGet() {
 async function rejectionStorageSet(value) {
   const SHOPIFY = globalThis?.shopify;
   try {
-    if (SHOPIFY?.storage?.set) await SHOPIFY.storage.set(RECEIVE_REJECTIONS_STORAGE_KEY, value);
+    if (SHOPIFY?.storage?.set) await withStorageTimeout(SHOPIFY.storage.set(RECEIVE_REJECTIONS_STORAGE_KEY, value));
   } catch (_) {
     // 保存できなくても、画面にいる間は覚えている
   }
@@ -184,9 +198,11 @@ async function loadRejections() {
   return receiveRejections;
 }
 
-function rejectionSlot(op, { stage, chunk, items, round }) {
-  return [op.shop, op.kind, op.operationId, stage, chunk, clip(round) || "main", buildReceiveItemsFingerprint(items) || "-"].join("|");
+/** 枠: 材料（shop・種類・操作・段・チャンク・回・明細の指紋）の UUID v5。保存の大きさを明細の数によらず一定にする */
+export function buildReceiveRejectionSlot(op, { stage, chunk, items, round }) {
+  return uuidV5(["rej1", op.shop, op.kind, op.operationId, stage, chunk, clip(round) || "main", buildReceiveItemsFingerprint(items) || "-"].join("|"));
 }
+const rejectionSlot = buildReceiveRejectionSlot;
 
 async function rejectionsFor(op, parts) {
   const map = await loadRejections();
