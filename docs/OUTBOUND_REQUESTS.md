@@ -60,6 +60,7 @@
 - 確認トークンは依頼版・設定版・サーバー検証済み実数・配送情報に対応する。変更があれば再確認する。
 - 実行前にoperationIdと固定した明細・配送情報をDBへ保存する。activate、Transfer、Shipment、追跡情報、発送、履歴保存を段階ごとに記録する。
 - Transfer作成・Shipment作成などの在庫系mutationは汎用503リトライラッパーで再送しない。明確なuserErrorsは再開待ち、応答なし・DB保存失敗などは要確認とする。
+- Transfer作成・Shipment作成には `@idempotent(key:)` を付ける（2026-11-30・`docs/IDEMPOTENT_MIGRATION.md` 2章のO）。キーは保存済みoperationId＋段（transfer／shipment）＋チャンク＋回から作る。同じ段の送り直しは同じキー、明確なuserErrorsで再開待ちになったときだけ回を増やす（`execution.rounds`）。`IDEMPOTENCY_CONCURRENT_REQUEST` は同じキーで1・2・4秒待って送り直し、キーと中身の不一致や待ち切れは要確認とする。キーは24時間で効かなくなるので、下の照合はそのまま残す。
 - Transfer noteの操作マーカー、保存済みID、Shipment明細・状態を照合して再開する。見つからない／候補が複数のときは、新規作成を許可しない。
 - 処理中のまま停止した場合、2分経過後に結果照合を可能にする。期限が過ぎたことだけを理由にmutationを再送しない。
 - 履歴は依頼ID＋inventoryItemIdの一意キーでupsertし、保存だけの再試行で在庫を再操作しない。未反映チャンクだけを進め、全チャンクの発送・履歴保存後に出庫完了とする。
