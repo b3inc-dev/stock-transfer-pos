@@ -111,7 +111,7 @@ npx shopify app dev --config shopify.app.public.toml --store <3.1 のドメイ�
   ```bash
   npx shopify app dev --config shopify.app.public.toml --store bbbincbbb.myshopify.com --reset
   ```
-  `--reset` はアプリの選び（toml とアプリのつなぎ）とストアの選びをやり直す。聞かれたら、アプリは「POS Stock」、toml は `shopify.app.public.toml`、ストアは `bbbincbbb` を選ぶ。そのあと `Dev store: bbbincbbb.myshopify.com` と出るのを見てから先へ進む。
+  `--reset` はアプリの選び（toml とアプリのつなぎ）とストアの選びをやり直す。聞かれたら、アプリは「POS Stock」、toml は `shopify.app.public.toml`、ストアは `bbbincbbb` を選ぶ。そのあと `Dev store: bbbincbbb.myshopify.com` と出るのを見てから先へ進む。`--reset` は toml を書きかえることがあるので、別の窓で `git diff shopify.app.public.toml` を打ち、何も出ない（変わっていない）ことを確かめる。変わっていたら `git checkout shopify.app.public.toml` で戻す。
   - 起動のときの `Sending APP_UNINSTALLED webhook to app server` は、CLI が**手元のサーバー**（Docker の DB）へ送る知らせで、Shopify のストアには何も書かない（推測: 前のストアの手元のセッションを消すため）。
 - 出庫タイルで `Your script size is NN KB which exceeds the 64 KB limit` が出たら、スクリプトが大きすぎる。`node scripts/pos-bundle-size.mjs` で測る（`docs/POS_BUNDLE_SIZE.md`）。
 - 画面に出るトンネルの URL（`https://…trycloudflare.com` のような形。推測で、CLI の版で出方が違う）を控える。決まった URL を使いたいときは自分のトンネルを作って `--tunnel-url` で渡す。

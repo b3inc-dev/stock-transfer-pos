@@ -5,15 +5,15 @@ import { listPosModules, measurePosModule, POS_SCRIPT_LIMIT_BYTES } from "../scr
 // Shopify は POS のスクリプトが圧縮して 64 KB をこえると dev も deploy も断る（12/22 に出庫タイルで起きた）。
 // CLI と同じ形でバンドルして測り、こえる変更を PR の試験で止める（docs/POS_BUNDLE_SIZE.md）。
 
-let esbuild = null;
-try {
-  esbuild = await import("esbuild");
-} catch {
-  esbuild = null;
-}
+// esbuild は devDependencies に入れてある。無いときに飛ばして「通った」に見せないよう、読めなければ落とす。
+import * as esbuild from "esbuild";
+
+test("finds the POS modules to measure", () => {
+  assert.ok(listPosModules().length >= 10);
+});
 
 for (const entry of listPosModules()) {
-  test(`POS script stays under 64 KB (brotli): ${entry.extension}/${entry.module}`, { skip: !esbuild && "esbuild not installed" }, async () => {
+  test(`POS script stays under 64 KB (brotli): ${entry.extension}/${entry.module}`, async () => {
     const size = await measurePosModule(esbuild, entry);
     assert.ok(
       size.brotli < POS_SCRIPT_LIMIT_BYTES,

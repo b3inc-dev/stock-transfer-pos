@@ -20,5 +20,6 @@
 
 ## 減らし方
 - 済み: `preact/compat` を `memo` 1 つのために入れていた（約 2 KB）。同じ働きの `common/preactMemo.js` にした。
+- この測り方は Node の brotli の最も強い圧縮で、Shopify の測り方より少し小さく出るかもしれない（推測）。残りが少ない今は、main に入れる前に T さんの `shopify app dev` で大きさのエラーが出ないことも確かめる。
 - 残り 1.3 KB しかないので、出庫タイルに足す変更は、先に `node scripts/pos-bundle-size.mjs` で測る。
 - 次に減らせる所（推測・まだしていない）: GraphQL の文の空白（約 0.2 KB）、出庫タイルの中にある共通の部品との重なり（`ensureInventoryActivatedAtLocation` と `common/inventoryActivateRetry.js`、`VariantCache` など）。大きく空けるには、履歴の詳細を別の拡張に分けるなどの作り替えが要る（T さんが決める）。

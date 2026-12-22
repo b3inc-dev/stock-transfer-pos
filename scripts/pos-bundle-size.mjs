@@ -6,6 +6,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
+import process from "node:process";
 
 export const POS_SCRIPT_LIMIT_BYTES = 64 * 1024;
 
@@ -44,6 +45,9 @@ export async function measurePosModule(esbuild, { dir, module }) {
     logLevel: "silent",
   });
   const bytes = result.outputFiles[0].contents;
+  // Node の brotli は既定で最も強い圧縮（11）。Shopify がどの強さで測るかは公開されていない。
+  // 12/22 の出庫タイル（66,137 バイト）は Shopify の表示「64 KB」と合ったが、Shopify の方が少し大きく出る
+  // かもしれないので、残りが少ないときは `shopify app dev` で大きさのエラーが出ないことも確かめる。
   return { minified: bytes.length, brotli: zlib.brotliCompressSync(bytes).length };
 }
 
