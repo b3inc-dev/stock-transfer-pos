@@ -9,7 +9,7 @@ import { OUTBOUND_READY_IDEMPOTENT_MUTATION, OUTBOUND_SHIPMENT_IDEMPOTENT_MUTATI
 import "../../common/remoteDomSiblingFix.js";
 import { render, Component } from "preact";
 import { PlanGate } from "../../common/PlanGate.jsx";
-import { memo } from "preact/compat";
+import { memo } from "../../common/preactMemo.js";
 import { useEffect, useMemo, useRef, useState, useCallback } from "preact/hooks";
 import {
   SETTINGS_NS,
