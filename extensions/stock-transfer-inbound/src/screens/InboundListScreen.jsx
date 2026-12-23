@@ -2122,6 +2122,8 @@ export function InboundListScreen({
         : "";
       const noteToAppend = String(fullNote || "").trim();
 
+      // 画面を移る前に下書きを消し終える（移った先で確定済みの下書きを読み戻さない。12/23）
+      await clearInboundDraft({ locationGid, transferId, shipmentId: shipment.id }).catch(() => {});
       toast(finalize ? "入庫を完了しました" : "一部入庫を確定しました");
       setDraftSavedAt(null);
       if (!isMultipleMode && finalize && typeof onAfterReceive === "function") onAfterReceive(transferId).catch(() => {});
@@ -2133,7 +2135,6 @@ export function InboundListScreen({
               if (!ok) toast("管理画面メモへの追記に失敗しました");
             })
           : Promise.resolve(),
-        clearInboundDraft({ locationGid, transferId, shipmentId: shipment.id }).catch(() => {}),
         refreshPending().catch(() => {}),
         // 入庫完了は画面を閉じるので、読み直しはこれまでどおり裏で行う
         finalize ? reloadShipmentForReceive().catch(() => {}) : Promise.resolve(),

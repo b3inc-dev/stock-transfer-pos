@@ -2093,14 +2093,15 @@ export function InventoryCountList({
               ? { completedAt: result.completedAt || new Date().toISOString() }
               : {}),
           };
-          toast(nextStatus === "completed" ? "棚卸を完了しました" : "確定を反映しました");
-          onAfterConfirm?.(nextCount);
-          clearConfirmedInventoryCountDrafts({
+          // 画面を移る前に下書きを消し終える（移った先で確定済みの下書きを読み戻さない。12/23）
+          await clearConfirmedInventoryCountDrafts({
             countId: count.id,
             locationId: count.locationId,
             countProductGroupIds: count?.productGroupIds || targetProductGroupIds || [],
             confirmedGroupIds: retryConfirmedGroupIds,
           }).catch((e) => console.error("Failed to clear inventory count draft:", e));
+          toast(nextStatus === "completed" ? "棚卸を完了しました" : "確定を反映しました");
+          onAfterConfirm?.(nextCount);
           return true;
         }
         toast(result.error || "再試行に失敗しました");
@@ -2191,15 +2192,16 @@ export function InventoryCountList({
                   : {}),
               }
             : locallyBuilt;
+          // 画面を移る前に下書きを消し終える（移った先で確定済みの下書きを読み戻さない。12/23）
+          await clearConfirmedInventoryCountDrafts({
+            countId: count.id,
+            locationId: count.locationId,
+            countProductGroupIds: count?.productGroupIds || targetProductGroupIds || [],
+            confirmedGroupIds: multiConfirmedGroupIds,
+          }).catch((e) => console.error("Failed to clear inventory count draft:", e));
           toast(confirmed.status === "completed" ? "棚卸を完了しました" : "確定を反映しました");
           onAfterConfirm?.(confirmed);
         }
-        clearConfirmedInventoryCountDrafts({
-          countId: count.id,
-          locationId: count.locationId,
-          countProductGroupIds: count?.productGroupIds || targetProductGroupIds || [],
-          confirmedGroupIds: multiConfirmedGroupIds,
-        }).catch((e) => console.error("Failed to clear inventory count draft:", e));
         setSubmitting(false);
         return true;
       } catch (updateError) {
@@ -2287,15 +2289,16 @@ export function InventoryCountList({
                 : {}),
             }
           : locallyBuiltResult;
+        // 画面を移る前に下書きを消し終える（移った先で確定済みの下書きを読み戻さない。12/23）
+        await clearConfirmedInventoryCountDrafts({
+          countId: count.id,
+          locationId: count.locationId,
+          countProductGroupIds: count?.productGroupIds || targetProductGroupIds || [],
+          confirmedGroupIds: [currentGroupId],
+        }).catch((e) => console.error("Failed to clear inventory count draft:", e));
         toast(confirmed.status === "completed" ? "棚卸を完了しました" : "確定を反映しました");
         onAfterConfirm?.(confirmed);
       }
-      clearConfirmedInventoryCountDrafts({
-        countId: count.id,
-        locationId: count.locationId,
-        countProductGroupIds: count?.productGroupIds || targetProductGroupIds || [],
-        confirmedGroupIds: [currentGroupId],
-      }).catch((e) => console.error("Failed to clear inventory count draft:", e));
       setSubmitting(false);
       return true;
     } catch (e) {

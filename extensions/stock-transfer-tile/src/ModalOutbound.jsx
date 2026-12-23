@@ -5901,6 +5901,17 @@ function OutboundList({
     } catch (e) {}
   };
 
+  // 出庫を作れたあとの下書きの片付け（12/23 T さん）。出庫リストと条件の下書きを消し終えてから画面を空にする。
+  // 押し直しの守り（出庫のチェックポイント・attemptId）は別のキーなので、ここでは消さない。
+  const clearOutboundDraftsAfterSuccess_ = async () => {
+    outboundDraftLoadedRef.current = true; // 空にしたあと、消す前の下書きを読み戻さない
+    await Promise.all([
+      clearOutboundDraft(),
+      SHOPIFY?.storage?.delete ? SHOPIFY.storage.delete(OUTBOUND_CONDITIONS_DRAFT_KEY).catch(() => {}) : null,
+      SHOPIFY?.storage?.set ? SHOPIFY.storage.set(OUTBOUND_CONDITIONS_DRAFT_KEY, {}).catch(() => {}) : null,
+    ]);
+  };
+
   // 手動「下書き保存」（確定モーダル用）
   const saveOutboundDraftNow_ = async () => {
     try {
@@ -7090,6 +7101,8 @@ function OutboundList({
             : "出庫を作成しました（進行中）"
       );
 
+      // 下書きを先に消し終えてから UI を空にする（12/23: 確定のあとに下書きが読み戻された）
+      await clearOutboundDraftsAfterSuccess_();
       // UIを先に更新してから、残りはバックグラウンドで実行
       try { setLines([]); } catch (_) {}
       try { setCandidateQtyMap?.({}); } catch (_) {}
@@ -7125,12 +7138,6 @@ function OutboundList({
           appEventId: buildStableAppEventId("outbound_create", transferIdForUri, originLocationGid),
         });
       }
-      Promise.all([
-        clearOutboundDraft?.().catch(() => {}),
-        SHOPIFY?.storage?.delete ? SHOPIFY.storage.delete(OUTBOUND_CONDITIONS_DRAFT_KEY).catch(() => {}) : Promise.resolve(),
-        SHOPIFY?.storage?.set ? SHOPIFY.storage.set(OUTBOUND_CONDITIONS_DRAFT_KEY, {}).catch(() => {}) : Promise.resolve(),
-      ]).catch(() => {});
-
       // コンディション画面への遷移は呼び出し側（確定ボタン）でモーダルを閉じたあとに実行
       return { transfer, shipment };
     } catch (e) {
@@ -7575,8 +7582,8 @@ function OutboundList({
             : "配送準備完了で作成しました"
       );
 
-      // 後処理
-      try { await clearOutboundDraft?.(); } catch (_) {}
+      // 後処理（下書きを先に消し終えてから UI を空にする）
+      await clearOutboundDraftsAfterSuccess_();
       try { setLines([]); } catch (_) {}
       try { setCandidateQtyMap?.({}); } catch (_) {}
 

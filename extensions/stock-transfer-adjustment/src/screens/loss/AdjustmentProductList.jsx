@@ -965,20 +965,20 @@ export function AdjustmentProductList({ conds, onBack, onAfterConfirm, setHeader
       };
       await writeAdjustmentEntries([entry, ...existing]);
 
-      // 3) UI完了（全処理成功後にトースト・モーダル閉じ・コールバック）
+      // 3) 下書き削除（確定成功時のみ）。画面を移る前に消し終える（移った先で古い下書きを読み戻さない。12/23）
+      if (SHOPIFY?.storage?.delete) {
+        await Promise.all([
+          clearLocationDraft(SHOPIFY.storage, ADJUSTMENT_DRAFT_KEY, locationIdRef.current),
+          SHOPIFY.storage.delete(ADJUSTMENT_CONDITIONS_DRAFT_KEY),
+        ]).catch((e) => console.error("Failed to clear adjustment draft:", e));
+      }
+
+      // 4) UI完了（全処理成功後にトースト・モーダル閉じ・コールバック）
       pendingOpRef.current = null;
       toast("調整を確定しました");
       confirmLossModalRef?.current?.hideOverlay?.();
       confirmLossModalRef?.current?.hide?.();
       onAfterConfirm?.();
-
-      // 4) 下書き削除（確定成功時のみ）
-      if (SHOPIFY?.storage?.delete) {
-        Promise.all([
-          clearLocationDraft(SHOPIFY.storage, ADJUSTMENT_DRAFT_KEY, locationIdRef.current),
-          SHOPIFY.storage.delete(ADJUSTMENT_CONDITIONS_DRAFT_KEY),
-        ]).catch((e) => console.error("Failed to clear adjustment draft:", e));
-      }
     } catch (e) {
       const kept = operationToKeepAfterError(operation, e, pendingOpRef.current, sourceLines);
       if (kept) kept.locationId = String(conds?.locationId || "");
