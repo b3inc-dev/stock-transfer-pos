@@ -6,7 +6,7 @@ T さん 11/23 5:10 の決定: **#107・#108・#109 は、開発ストアで 7 �
 > **2026-11-30 の直し**: 11/22 の PR は今の main から出し直します（設計 `IDEMPOTENT_MIGRATION.md` 5.1 の P1〜P6）。下の表の PR 番号・先頭の SHA・3.2 のブランチ名は 11/23 のものです。新しい PR ができたら、3.2 は新しいブランチ（P6 の先頭に P2 をまとめたもの）に読み替えます。新しく 4.4（手元だけ版を 2026-04 にする）と、出庫依頼の確かめ（5.4）を足しました。期限は **2027-01-01 15:00 UTC**（日本時間 1/2 0:00）です。
 
 - **【T】** は T さんがやるところ、**【係】** はエージェントがやるところです。
-- 開発ストアは **`bbbincbbb` だけ**を使います（新しく作らない）。
+- 開発ストアは **`bbbincbbb` だけ**を使います（新しく作らない。myshopify の名前は `location-stock-indicator.myshopify.com`）。
 - **自社用の POS Stock - Ciara と Ciara の店には、何もしません**（1 章）。
 
 | PR | 中身 | 先（base） | 先頭 | 何に効くか |
@@ -107,11 +107,12 @@ npx shopify app dev --config shopify.app.public.toml --store <3.1 のドメイ�
 - `npm run config:use` は打たない（`--config` で渡すので要らない。打つと手元の既定の toml の選びが公開用のまま残る）。
 
 - 画面に出る **アプリの名前が「POS Stock」**、**ストアが開発ストア**であることを確かめる。違ったら Ctrl+C で止める。
-- **ストアが bbbincbbb でないとき**（12/22 に `--store bbbincbbb` を付けても `Dev store: location-stock-indicator.myshopify.com` と出た）: 手元の `.shopify/project.json`（git に入らない）に前に選んだストアが残っている。Ctrl+C で止めて、次で選び直す。
+- **開発ストアの myshopify の名前は `location-stock-indicator.myshopify.com`**（管理画面の名前・プライマリードメインは bbbincbbb。12/23 T さん）。`bbbincbbb.myshopify.com` という名前は無い（推測）。`--store` には `location-stock-indicator.myshopify.com` を渡し、画面に `Dev store: location-stock-indicator.myshopify.com` と出れば合っている。
+- 別のストアが出たときだけ、Ctrl+C で止めて選び直す（手元の `.shopify/project.json` に前の選びが残っているため）。
   ```bash
-  npx shopify app dev --config shopify.app.public.toml --store bbbincbbb.myshopify.com --reset
+  npx shopify app dev --config shopify.app.public.toml --store location-stock-indicator.myshopify.com --reset
   ```
-  `--reset` はアプリの選び（toml とアプリのつなぎ）とストアの選びをやり直す。聞かれたら、アプリは「POS Stock」、toml は `shopify.app.public.toml`、ストアは `bbbincbbb` を選ぶ。そのあと `Dev store: bbbincbbb.myshopify.com` と出るのを見てから先へ進む。`--reset` は toml を書きかえることがあるので、別の窓で `git diff shopify.app.public.toml` を打ち、何も出ない（変わっていない）ことを確かめる。変わっていたら `git checkout shopify.app.public.toml` で戻す。
+  `--reset` はアプリの選び（toml とアプリのつなぎ）とストアの選びをやり直す。聞かれたら、アプリは「POS Stock」、toml は `shopify.app.public.toml`、ストアは bbbincbbb（`location-stock-indicator`）を選ぶ。`--reset` は toml を書きかえることがあるので、別の窓で `git diff shopify.app.public.toml` を打ち、何も出ない（変わっていない）ことを確かめる。変わっていたら `git checkout shopify.app.public.toml` で戻す。
   - 起動のときの `Sending APP_UNINSTALLED webhook to app server` は、CLI が**手元のサーバー**（Docker の DB）へ送る知らせで、Shopify のストアには何も書かない（推測: 前のストアの手元のセッションを消すため）。
 - 出庫タイルで `Your script size is NN KB which exceeds the 64 KB limit` が出たら、スクリプトが大きすぎる。`node scripts/pos-bundle-size.mjs` で測る（`docs/POS_BUNDLE_SIZE.md`）。
 - 画面に出るトンネルの URL（`https://…trycloudflare.com` のような形。推測で、CLI の版で出方が違う）を控える。決まった URL を使いたいときは自分のトンネルを作って `--tunnel-url` で渡す。
