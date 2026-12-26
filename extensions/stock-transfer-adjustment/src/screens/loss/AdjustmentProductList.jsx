@@ -1478,7 +1478,7 @@ export function AdjustmentProductList({ conds, onBack, onAfterConfirm, setHeader
         </s-button>
       </s-modal>
 
-      <PendingConfirmBanner operation={pendingOpView} />
+      <PendingConfirmBanner operation={pendingOpView} submitting={submitting} showTotal={false} />
 
       {candidates.length > 0 ? (
         <s-box padding="base">

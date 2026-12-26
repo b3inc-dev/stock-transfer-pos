@@ -1538,7 +1538,7 @@ export function PurchaseProductList({ conds, onBack, onAfterConfirm, setHeader, 
         </s-button>
       </s-modal>
 
-      <PendingConfirmBanner operation={pendingOpView} />
+      <PendingConfirmBanner operation={pendingOpView} submitting={submitting} />
 
       {candidates.length > 0 ? (
         <s-box padding="base">

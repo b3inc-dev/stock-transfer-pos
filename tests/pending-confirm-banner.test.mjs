@@ -13,7 +13,7 @@ for (const p of [
 ]) {
   test(`pending confirm banner follows every pendingOpRef change: ${p}`, () => {
     const src = read(p);
-    assert.match(src, /<PendingConfirmBanner operation=\{pendingOpView\} \/>/);
+    assert.match(src, /<PendingConfirmBanner operation=\{pendingOpView\} submitting=\{submitting\}( showTotal=\{false\})? \/>/);
     const assigns = [...src.matchAll(/pendingOpRef\.current = [^;\n]+;\n(.*)\n/g)];
     assert.ok(assigns.length >= 5);
     for (const m of assigns) assert.match(m[1], /^\s*setPendingOpView\(pendingOpRef\.current\);$/, m[0]);
@@ -22,6 +22,7 @@ for (const p of [
 
 test("banner shows only while the pending operation cannot be discarded", () => {
   const src = read("extensions/common/PendingConfirmBanner.jsx");
-  assert.match(src, /if \(!operation \|\| canDiscardPendingOperation\(operation\)\) return null;/);
+  assert.match(src, /if \(submitting \|\| !operation \|\| canDiscardPendingOperation\(operation\)\) return null;/);
+  assert.match(read("extensions/stock-transfer-adjustment/src/screens/loss/AdjustmentProductList.jsx"), /showTotal=\{false\}/);
   assert.match(src, /<s-banner tone="warning" heading="前回の確定がまだ終わっていません">/);
 });
