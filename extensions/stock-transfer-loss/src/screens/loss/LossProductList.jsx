@@ -27,6 +27,7 @@ import {
   PARTIAL_OPERATION_DISCARDED_MESSAGE,
   canDiscardPendingOperation,
 } from "../../../../common/confirmOperationRetry.js";
+import { PendingConfirmBanner } from "../../../../common/PendingConfirmBanner.jsx";
 import { getListPageSlice } from "../../../../common/listDisplayPagination.js";
 import { ListPageControls } from "../../../../common/ListPageControls.jsx";
 
@@ -214,6 +215,8 @@ export function LossProductList({ conds, onBack, onAfterConfirm, setHeader, setF
   const [submitting, setSubmitting] = useState(false);
   const submitLockRef = useRef(false);
   const pendingOpRef = useRef(null);
+  // 画面に案内を出すための写し（pendingOpRef を変えたら必ず一緒に変える）
+  const [pendingOpView, setPendingOpView] = useState(null);
   const locationIdRef = useRef("");
   locationIdRef.current = String(conds?.locationId || "");
   const [candidateQtyMap, setCandidateQtyMap] = useState({});
@@ -323,6 +326,7 @@ export function LossProductList({ conds, onBack, onAfterConfirm, setHeader, setF
           return;
         }
         if (plan.operation) pendingOpRef.current = plan.operation;
+        setPendingOpView(pendingOpRef.current);
         const savedLinesRaw = plan.lines;
 
         const normalized = savedLinesRaw
@@ -705,6 +709,7 @@ export function LossProductList({ conds, onBack, onAfterConfirm, setHeader, setF
 
       // 送る前に ID と明細を端末に残す。応答が無いまま閉じても、次の確定で同じ ID を使う。
       pendingOpRef.current = { ...operation, locationId: String(conds.locationId || ""), lines: sourceLines };
+      setPendingOpView(pendingOpRef.current);
       await rememberOperationBeforeSend(SHOPIFY?.storage, LOSS_DRAFT_KEY, pendingOpRef.current);
       await applyInventoryChangeToApi({
         appEventId,
@@ -765,6 +770,7 @@ export function LossProductList({ conds, onBack, onAfterConfirm, setHeader, setF
         await SHOPIFY.storage.delete(LOSS_CONDITIONS_DRAFT_KEY);
       }
       pendingOpRef.current = null;
+      setPendingOpView(pendingOpRef.current);
       toast("ロスしました");
       confirmLossModalRef?.current?.hideOverlay?.();
       confirmLossModalRef?.current?.hide?.();
@@ -773,6 +779,7 @@ export function LossProductList({ conds, onBack, onAfterConfirm, setHeader, setF
       const kept = operationToKeepAfterError(operation, e, pendingOpRef.current, sourceLines);
       if (kept) kept.locationId = String(conds?.locationId || "");
       pendingOpRef.current = kept;
+      setPendingOpView(pendingOpRef.current);
       await settleOperationAfterError(SHOPIFY?.storage, LOSS_DRAFT_KEY, kept, conds?.locationId);
       toast(`エラー: ${e?.message ?? e}`);
     } finally {
@@ -1158,6 +1165,7 @@ export function LossProductList({ conds, onBack, onAfterConfirm, setHeader, setF
     // 一部だけ反映と分かった操作は、ここで ID ごと取りやめる（端末の保存は下の clearLocationDraft で消える）。
     const discardedPartial = pendingOpRef.current?.partial === true;
     if (discardedPartial) pendingOpRef.current = null;
+    setPendingOpView(pendingOpRef.current);
     setLines([]);
     setQuery("");
     setCandidates([]);
@@ -1250,6 +1258,8 @@ export function LossProductList({ conds, onBack, onAfterConfirm, setHeader, setF
           {submitting ? "処理中..." : "確定する"}
         </s-button>
       </s-modal>
+
+      <PendingConfirmBanner operation={pendingOpView} />
 
       {candidates.length > 0 ? (
         <s-box padding="base">
