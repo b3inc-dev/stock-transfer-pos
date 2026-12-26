@@ -14,6 +14,14 @@ test("outbound: drafts are cleared before the list is emptied after a successful
   assert.doesNotMatch(src, /Promise\.all\(\[\n\s*clearOutboundDraft\?\.\(\)\.catch/, "確定のあとに裏で消す形を残さない");
 });
 
+// 12/26 T さんの開発ストア: 出庫の確定のあと、空の商品リストに残り「戻る」も押せなかった。
+// 履歴の記録（7〜12 秒・送り直しあり）を待つ間 submitting のままだったため。記録は待たず、失敗しても「確定に失敗」にしない。
+test("outbound: the history log after a create does not hold the screen or turn a created transfer into a failure", () => {
+  const src = read("extensions/stock-transfer-tile/src/ModalOutbound.jsx");
+  assert.doesNotMatch(src, /await logInventoryChangeToApi\(/, "出庫を作ったあとの記録を待たない");
+  assert.match(src, /logInventoryChangeToApi\(\{[\s\S]{0,600}?\}\)\.catch\(\(logErr\) => \{\n\s*toast\(`出庫はできました。/);
+});
+
 for (const [p, done] of [
   ["extensions/stock-transfer-adjustment/src/screens/loss/AdjustmentProductList.jsx", /await Promise\.all\(\[\n\s*clearLocationDraft\(SHOPIFY\.storage, ADJUSTMENT_DRAFT_KEY[\s\S]{0,400}?onAfterConfirm\?\.\(\);/],
   ["extensions/stock-transfer-inbound/src/screens/InboundListScreen.jsx", /await clearInboundDraft\([^)]*\)\.catch\(\(\) => \{\}\);\n\s*toast\(finalize/],

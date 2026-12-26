@@ -7127,8 +7127,12 @@ function OutboundList({
         };
       }).filter((d) => d.inventoryItemId && d.delta !== 0);
 
+      // 履歴の記録は待たずに画面を移す（12/26 T さん: 空の商品リストに残り「戻る」も押せなかった）。
+      // 記録は 7〜12 秒かかることがあり（12/25 の Render）、送り直しもある。待つ間は submitting で「戻る」が押せない。
+      // 出庫はもう Shopify にできているので、記録の失敗で「確定に失敗」にしない（押し直しで二重の出庫になるため）。
+      // appEventId は安定なので、送り直しても履歴は 1 行（AGENTS.md「API 成功後のログ失敗」）。
       if (outboundDeltas.length > 0) {
-        await logInventoryChangeToApi({
+        logInventoryChangeToApi({
           activity: "outbound_transfer",
           locationId: originLocationGid,
           locationName: originLocationName,
@@ -7136,6 +7140,8 @@ function OutboundList({
           sourceId: transferIdForUri,
           lineItems: workingLines,
           appEventId: buildStableAppEventId("outbound_create", transferIdForUri, originLocationGid),
+        }).catch((logErr) => {
+          toast(`出庫はできました。履歴の記録に失敗しました: ${toUserMessage(logErr)}`);
         });
       }
       // コンディション画面への遷移は呼び出し側（確定ボタン）でモーダルを閉じたあとに実行
