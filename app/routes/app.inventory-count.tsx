@@ -14,6 +14,7 @@ import db from "../db.server";
 import type { InventoryCountLike, InventoryCountEntryLike, InputLikeEvent } from "../types";
 import type { GraphQLUserError } from "../types/graphql-responses";
 import { adminPlanRedirect } from "../utils/plan-gate.server";
+import { precheckCountsVersion, saveCountAfterInventoryWrite } from "../utils/stocktake-save-after-inventory";
 
 const NS = "stock_transfer_pos";
 const PRODUCT_GROUPS_KEY = "product_groups_v1";
@@ -4706,6 +4707,24 @@ async function handleInventoryCountAction({ request }: ActionFunctionArgs, meta:
     return { ok: true };
   }
 
+  // 棚卸の確定・取り消し（在庫を書く 4 つ）の前後の記録の保存（stocktake-save-after-inventory.ts）
+  // 前は在庫を書いたあとで版を比べていたので、版が合わないと在庫だけ動いて下書きのまま残った（2026-12-26）
+  const precheckVersionBeforeInventory = () =>
+    precheckCountsVersion(expectedVersionNum, () => getInventoryCountsVersion(admin));
+  const saveCountAfterInventory = (countId: string, apply: (c: InventoryCount) => InventoryCount) =>
+    saveCountAfterInventoryWrite<InventoryCount>({
+      countId,
+      counts: inventoryCounts,
+      expectedVersion: expectedVersionNum,
+      apply,
+      write: (counts, version) => writeInventoryCountsChunked(admin, counts, ownerId, version),
+      reread: async () => {
+        const version = await getInventoryCountsVersion(admin);
+        const counts = await readInventoryCountsChunked(admin);
+        return { version, counts };
+      },
+    });
+
   if (actionTypeNorm === "confirm_stocktake_group") {
     const countId = formData.get("countId") as string;
     const groupId = formData.get("groupId") as string;
@@ -4727,6 +4746,9 @@ async function handleInventoryCountAction({ request }: ActionFunctionArgs, meta:
     }
     const count = inventoryCounts.find((c) => String(c.id) === String(countId) || normalizeIdForMatch(c.id) === normalizeIdForMatch(countId));
     if (!count) return { ok: false, error: "棚卸が見つかりません" as const };
+    // 在庫を書く前に版を比べる。合わなければ在庫に触らずに止める（stocktake-save-after-inventory.ts）
+    const versionCheck = await precheckVersionBeforeInventory();
+    if (!versionCheck.ok) return { ok: false, error: versionCheck.error };
     const toAdjust = items.filter((i) => Number(i.actualQuantity) !== Number(i.currentQuantity));
     const shop = session?.shop ?? "";
     const shopTimezone = await getShopTimezone(admin);
@@ -4757,7 +4779,6 @@ async function handleInventoryCountAction({ request }: ActionFunctionArgs, meta:
         "inventory_count"
       );
     }
-    const groupItemsMap = (count as InventoryCountLike).groupItems && typeof (count as InventoryCountLike).groupItems === "object" ? { ...(count as InventoryCountLike).groupItems } : {};
     const entry = items.map((i) => ({
       inventoryItemId: i.inventoryItemId,
       variantId: i.variantId,
@@ -4767,21 +4788,21 @@ async function handleInventoryCountAction({ request }: ActionFunctionArgs, meta:
       actualQuantity: Number(i.actualQuantity),
       delta: Number(i.actualQuantity) - Number(i.currentQuantity),
     }));
-    const key = Object.keys(groupItemsMap).find((k) => normalizeIdForMatch(k) === normalizeIdForMatch(groupId)) ?? groupId;
-    (groupItemsMap as Record<string, unknown[]>)[key] = entry;
-    const allIds = Array.isArray(count.productGroupIds) && count.productGroupIds.length > 0 ? count.productGroupIds : count.productGroupId ? [count.productGroupId] : [];
-    const allDone = allIds.length > 0 && allIds.every((id) => {
-      const items = getGroupItemsByKey(groupItemsMap as Record<string, unknown[]>, id);
-      return items.length > 0 && (items as Array<{ actualQuantity?: number | null }>).some(
-        (item) => item.actualQuantity != null
-      );
-    });
-    const updatedCounts = inventoryCounts.map((c) =>
-      String(c.id) === String(countId) || normalizeIdForMatch(c.id) === normalizeIdForMatch(countId)
-        ? { ...c, groupItems: groupItemsMap, status: allDone ? "completed" : "in_progress", completedAt: allDone ? new Date().toISOString() : undefined }
-        : c
-    );
-    const { userErrors } = await writeInventoryCountsChunked(admin, updatedCounts as InventoryCount[], ownerId, expectedVersionNum);
+    // 読み直した最新の棚卸にもかけ直せるよう、この棚卸だけを書き換える形にする
+    const applyConfirm = (c: InventoryCount): InventoryCount => {
+      const groupItemsMap = (c as InventoryCountLike).groupItems && typeof (c as InventoryCountLike).groupItems === "object" ? { ...(c as InventoryCountLike).groupItems } : {};
+      const key = Object.keys(groupItemsMap).find((k) => normalizeIdForMatch(k) === normalizeIdForMatch(groupId)) ?? groupId;
+      (groupItemsMap as Record<string, unknown[]>)[key] = entry;
+      const allIds = Array.isArray(c.productGroupIds) && c.productGroupIds.length > 0 ? c.productGroupIds : c.productGroupId ? [c.productGroupId] : [];
+      const allDone = allIds.length > 0 && allIds.every((id) => {
+        const items = getGroupItemsByKey(groupItemsMap as Record<string, unknown[]>, id);
+        return items.length > 0 && (items as Array<{ actualQuantity?: number | null }>).some(
+          (item) => item.actualQuantity != null
+        );
+      });
+      return { ...c, groupItems: groupItemsMap, status: allDone ? "completed" : "in_progress", completedAt: allDone ? new Date().toISOString() : undefined } as InventoryCount;
+    };
+    const { userErrors } = await saveCountAfterInventory(countId, applyConfirm);
     if (userErrors.length) return { ok: false, error: userErrors.map((e) => e.message).join(" / ") as const };
     return { ok: true };
   }
@@ -4798,6 +4819,9 @@ async function handleInventoryCountAction({ request }: ActionFunctionArgs, meta:
     }
     const count = inventoryCounts.find((c) => String(c.id) === String(countId) || normalizeIdForMatch(c.id) === normalizeIdForMatch(countId));
     if (!count) return { ok: false, error: "棚卸が見つかりません" as const };
+    // 在庫を書く前に版を比べる。合わなければ在庫に触らずに止める（stocktake-save-after-inventory.ts）
+    const versionCheck = await precheckVersionBeforeInventory();
+    if (!versionCheck.ok) return { ok: false, error: versionCheck.error };
     const groupItemsMap = (count as InventoryCountLike).groupItems && typeof (count as InventoryCountLike).groupItems === "object" ? { ...(count as InventoryCountLike).groupItems } : {};
     const groupItems = getGroupItemsByKey(groupItemsMap as Record<string, unknown[]>, groupId);
     if (groupItems.length === 0) return { ok: false, error: "このグループは確定されていません" as const };
@@ -4833,16 +4857,16 @@ async function handleInventoryCountAction({ request }: ActionFunctionArgs, meta:
         "inventory_count"
       );
     }
-    const keyToDelete = Object.keys(groupItemsMap).find((k) => normalizeIdForMatch(k) === normalizeIdForMatch(groupId));
-    if (keyToDelete) delete (groupItemsMap as Record<string, unknown>)[keyToDelete];
-    const allIds = Array.isArray(count.productGroupIds) && count.productGroupIds.length > 0 ? count.productGroupIds : count.productGroupId ? [count.productGroupId] : [];
-    const allDone = allIds.every((id) => getGroupItemsByKey(groupItemsMap as Record<string, unknown[]>, id).length > 0);
-    const updatedCounts = inventoryCounts.map((c) =>
-      String(c.id) === String(countId) || normalizeIdForMatch(c.id) === normalizeIdForMatch(countId)
-        ? { ...c, groupItems: groupItemsMap, status: allDone ? "completed" : "in_progress", completedAt: allDone ? new Date().toISOString() : undefined }
-        : c
-    );
-    const { userErrors } = await writeInventoryCountsChunked(admin, updatedCounts as InventoryCount[], ownerId, expectedVersionNum);
+    // 読み直した最新の棚卸にもかけ直せるよう、この棚卸だけを書き換える形にする
+    const applyReset = (c: InventoryCount): InventoryCount => {
+      const groupItemsMap = (c as InventoryCountLike).groupItems && typeof (c as InventoryCountLike).groupItems === "object" ? { ...(c as InventoryCountLike).groupItems } : {};
+      const keyToDelete = Object.keys(groupItemsMap).find((k) => normalizeIdForMatch(k) === normalizeIdForMatch(groupId));
+      if (keyToDelete) delete (groupItemsMap as Record<string, unknown>)[keyToDelete];
+      const allIds = Array.isArray(c.productGroupIds) && c.productGroupIds.length > 0 ? c.productGroupIds : c.productGroupId ? [c.productGroupId] : [];
+      const allDone = allIds.every((id) => getGroupItemsByKey(groupItemsMap as Record<string, unknown[]>, id).length > 0);
+      return { ...c, groupItems: groupItemsMap, status: allDone ? "completed" : "in_progress", completedAt: allDone ? new Date().toISOString() : undefined } as InventoryCount;
+    };
+    const { userErrors } = await saveCountAfterInventory(countId, applyReset);
     if (userErrors.length) return { ok: false, error: userErrors.map((e) => e.message).join(" / ") as const };
     invalidateIncompleteGroupProductsCacheForCount(session?.shop ?? "", countId);
     return { ok: true };
@@ -4866,6 +4890,9 @@ async function handleInventoryCountAction({ request }: ActionFunctionArgs, meta:
     }
     const count = inventoryCounts.find((c) => String(c.id) === String(countId) || normalizeIdForMatch(c.id) === normalizeIdForMatch(countId));
     if (!count) return { ok: false, error: "棚卸が見つかりません" as const };
+    // 在庫を書く前に版を比べる。合わなければ在庫に触らずに止める（stocktake-save-after-inventory.ts）
+    const versionCheck = await precheckVersionBeforeInventory();
+    if (!versionCheck.ok) return { ok: false, error: versionCheck.error };
     const groupItemsMap = (count as InventoryCountLike).groupItems && typeof (count as InventoryCountLike).groupItems === "object" ? { ...(count as InventoryCountLike).groupItems } : {};
     const allIds = Array.isArray(count.productGroupIds) && count.productGroupIds.length > 0 ? count.productGroupIds : count.productGroupId ? [count.productGroupId] : [];
     let incompletePayload: Record<string, Array<{ inventoryItemId: string; currentQuantity: number; actualQuantity: number; variantId?: string; sku?: string; title?: string }>> = {};
@@ -4913,6 +4940,8 @@ async function handleInventoryCountAction({ request }: ActionFunctionArgs, meta:
         "inventory_count"
       );
     }
+    // 書いたグループの明細を先に決める（読み直した最新の棚卸にも同じものを載せる）
+    const confirmedEntries: Array<{ groupId: string; entry: unknown[] }> = [];
     for (const groupId of allIds) {
       const existing = getGroupItemsByKey(groupItemsMap as Record<string, unknown[]>, groupId);
       const items = existing.length > 0 ? existing : (incompletePayload[groupId] ?? []);
@@ -4926,17 +4955,20 @@ async function handleInventoryCountAction({ request }: ActionFunctionArgs, meta:
           actualQuantity: Number(it?.actualQuantity ?? 0),
           delta: Number(it?.actualQuantity ?? 0) - Number(it?.currentQuantity ?? 0),
         }));
-        const key = Object.keys(groupItemsMap).find((k) => normalizeIdForMatch(k) === normalizeIdForMatch(groupId)) ?? groupId;
-        (groupItemsMap as Record<string, unknown[]>)[key] = entry;
+        confirmedEntries.push({ groupId, entry });
       }
     }
-    const allDone = allIds.every((id) => getGroupItemsByKey(groupItemsMap as Record<string, unknown[]>, id).length > 0);
-    const updatedCounts = inventoryCounts.map((c) =>
-      String(c.id) === String(countId) || normalizeIdForMatch(c.id) === normalizeIdForMatch(countId)
-        ? { ...c, groupItems: groupItemsMap, status: allDone ? "completed" : "in_progress", completedAt: allDone ? new Date().toISOString() : undefined }
-        : c
-    );
-    const { userErrors } = await writeInventoryCountsChunked(admin, updatedCounts as InventoryCount[], ownerId, expectedVersionNum);
+    const applyConfirmAll = (c: InventoryCount): InventoryCount => {
+      const map = (c as InventoryCountLike).groupItems && typeof (c as InventoryCountLike).groupItems === "object" ? { ...(c as InventoryCountLike).groupItems } : {};
+      for (const { groupId, entry } of confirmedEntries) {
+        const key = Object.keys(map).find((k) => normalizeIdForMatch(k) === normalizeIdForMatch(groupId)) ?? groupId;
+        (map as Record<string, unknown[]>)[key] = entry;
+      }
+      const ids = Array.isArray(c.productGroupIds) && c.productGroupIds.length > 0 ? c.productGroupIds : c.productGroupId ? [c.productGroupId] : [];
+      const allDone = ids.every((id) => getGroupItemsByKey(map as Record<string, unknown[]>, id).length > 0);
+      return { ...c, groupItems: map, status: allDone ? "completed" : "in_progress", completedAt: allDone ? new Date().toISOString() : undefined } as InventoryCount;
+    };
+    const { userErrors } = await saveCountAfterInventory(countId, applyConfirmAll);
     if (userErrors.length) return { ok: false, error: userErrors.map((e) => e.message).join(" / ") as const };
     invalidateIncompleteGroupProductsCacheForCount(session?.shop ?? "", countId);
     return { ok: true };
@@ -4953,6 +4985,9 @@ async function handleInventoryCountAction({ request }: ActionFunctionArgs, meta:
     if (!countId) return { ok: false, error: "countId は必須です" as const };
     const count = inventoryCounts.find((c) => String(c.id) === String(countId) || normalizeIdForMatch(c.id) === normalizeIdForMatch(countId));
     if (!count) return { ok: false, error: "棚卸が見つかりません" as const };
+    // 在庫を書く前に版を比べる。合わなければ在庫に触らずに止める（stocktake-save-after-inventory.ts）
+    const versionCheck = await precheckVersionBeforeInventory();
+    if (!versionCheck.ok) return { ok: false, error: versionCheck.error };
     const groupItemsMap = (count as InventoryCountLike).groupItems && typeof (count as InventoryCountLike).groupItems === "object" ? { ...(count as InventoryCountLike).groupItems } : {};
     const allIds = Array.isArray(count.productGroupIds) && count.productGroupIds.length > 0 ? count.productGroupIds : count.productGroupId ? [count.productGroupId] : [];
     const shop = session?.shop ?? "";
@@ -4984,12 +5019,9 @@ async function handleInventoryCountAction({ request }: ActionFunctionArgs, meta:
         );
       }
     }
-    const updatedCounts = inventoryCounts.map((c) =>
-      String(c.id) === String(countId) || normalizeIdForMatch(c.id) === normalizeIdForMatch(countId)
-        ? { ...c, groupItems: {}, status: "in_progress" as const, completedAt: undefined }
-        : c
-    );
-    const { userErrors } = await writeInventoryCountsChunked(admin, updatedCounts as InventoryCount[], ownerId, expectedVersionNum);
+    const applyResetAll = (c: InventoryCount): InventoryCount =>
+      ({ ...c, groupItems: {}, status: "in_progress" as const, completedAt: undefined }) as InventoryCount;
+    const { userErrors } = await saveCountAfterInventory(countId, applyResetAll);
     if (userErrors.length) return { ok: false, error: userErrors.map((e) => e.message).join(" / ") as const };
     invalidateIncompleteGroupProductsCacheForCount(session?.shop ?? "", countId);
     return { ok: true };

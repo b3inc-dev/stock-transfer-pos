@@ -295,6 +295,22 @@ activate → settle → [チャンクごと] 今の数を読む（50 件ずつ�
 
 - 残る危険: 一覧で在庫を読んでから確定で今の数を読むまでの売上は、数えた数で上書きされる（D9 追記の「選ばなかった案」）。
 
+### 管理画面の棚卸の確定・取り消し：版を先に比べる（2026-12-26）
+
+管理画面（`app.inventory-count.tsx` の `confirm_stocktake_group` / `reset_stocktake_group` / `confirm_stocktake_all` / `reset_stocktake_all`）は POS と違い、在庫と棚卸の記録（metafield）を 1 つの action で書く。前は **在庫を書いてから** 記録の版（`inventory_counts_version_v1`）を比べていたので、版が合わないと在庫だけ動いて状態は下書き（途中）のまま残った（開発ストア #C0009）。
+
+```text
+確定 → 版を比べる（画面の版 = 今の版?）
+  → 合わない: 「他の操作でデータが更新されています」。在庫に触らない
+  → 合う: 在庫を書く（inventorySetQuantities）→ 履歴 → 記録を画面の版で保存
+      → 版がぶつかった（比べてから保存までに POS などが保存した）:
+         最新の版と記録を読み直し、この棚卸だけ載せ直して保存（2 回まで）
+      → 読み直せない・その棚卸が無い・ぶつかり続ける: 「在庫は反映しましたが…」で止める
+```
+
+- 実装: `app/utils/stocktake-save-after-inventory.ts`（試験 `tests/stocktake-save-after-inventory.test.mjs`）。
+- 変えていないもの: 実数が未入力の行は 0 として書く（今の作り）・`changeFromQuantity: null`・ぶつかりの案内は `alert` のまま。
+
 ## 12. Webhook の応答の時間（4 秒で先に 200）
 
 - Shopify は Webhook の応答を 5 秒まで待ち、過ぎると「失敗」として送り直す。サーバーは最後まで処理して 200 を返すので、Render のログには 200 しか残らない。
