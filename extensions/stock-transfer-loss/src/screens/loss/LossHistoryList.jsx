@@ -19,10 +19,17 @@ import { FixedFooterNavBar } from "./FixedFooterNavBar.jsx";
 const SHOPIFY = globalThis?.shopify ?? {};
 const toast = (m) => SHOPIFY?.toast?.show?.(String(m));
 
+// 一覧では明細を持たない（軽くするため）。件数と合計は明細を外す前に数えて残す（12/26 T さん: 一覧が「0件・合計0」）。
 function stripEntryForList(entry) {
   if (!entry) return entry;
   const { items, ...rest } = entry;
-  return { ...rest, items: [] };
+  const list = Array.isArray(items) ? items : [];
+  return {
+    ...rest,
+    items: [],
+    listItemCount: list.length,
+    listTotalQty: list.reduce((s, it) => s + (Number(it?.quantity) || 0), 0),
+  };
 }
 
 // =========================
@@ -853,8 +860,8 @@ export function LossHistoryList({ onBack, locations: locationsProp = [], setLoca
               const lossName = formatLossName(e, currentFilteredByLoc, index);
               const date = formatDate(e.date || e.createdAt);
               const location = e.locationName || getLocationName(e.locationId);
-              const itemCount = e.items?.length ?? 0;
-              const totalQty = (e.items ?? []).reduce((s, it) => s + (it.quantity || 0), 0);
+              const itemCount = e.listItemCount ?? e.items?.length ?? 0;
+              const totalQty = e.listTotalQty ?? (e.items ?? []).reduce((s, it) => s + (Number(it?.quantity) || 0), 0);
               const statusJa = e.status === "cancelled" ? "キャンセル済み" : "登録済み";
               const statusBadgeTone = getStatusBadgeTone(statusJa);
 

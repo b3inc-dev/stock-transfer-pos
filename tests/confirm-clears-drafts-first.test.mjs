@@ -48,3 +48,12 @@ for (const [p, eff] of [
     assert.equal([...src.matchAll(/draftRestoredRef\.current = true;/g)].length, 1, "復元の終わりは markDraftRestored() だけで知らせる");
   });
 }
+
+// 12/26 T さんの開発ストア: 入庫の「確定中…」が約 1 分。全部入ったときは履歴の記録を待たない（一部だけのときは待つ）。
+test("inbound: the history log is awaited only after a partial receive", () => {
+  const src = read("extensions/stock-transfer-inbound/src/screens/InboundListScreen.jsx");
+  assert.doesNotMatch(src, /await logInventoryChangeToApi\(/);
+  for (const v of ["partialReceiveError", "partialReceiveErrorMulti"]) {
+    assert.match(src, new RegExp(`if \\(${v}\\) await logPromise;\\n\\s*else logPromise\\.catch\\(\\(e\\) => toast\\(\`入庫はできました。`));
+  }
+});

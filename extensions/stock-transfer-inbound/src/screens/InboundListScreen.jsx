@@ -1605,7 +1605,7 @@ export function InboundListScreen({
           }).filter((d) => d && d.inventoryItemId && d.delta > 0);
           if (inboundDeltas.length > 0) {
             const destinationLocationNameForLog = String(transferForShipment?.destinationName || transferForShipment?.destination?.name || inbound?.selectedDestinationName || "").trim();
-            await logInventoryChangeToApi({
+            const logPromise = logInventoryChangeToApi({
               activity: "inbound_transfer",
               locationId: locationGid,
               locationName: destinationLocationNameForLog,
@@ -1618,6 +1618,10 @@ export function InboundListScreen({
                 finalize,
               }),
             });
+            // 全部入ったときは記録を待たずに進む（12/26 T さん: 確定中が約 1 分・戻るも押せない）。appEventId は安定。
+            // 一部だけ入ったときは前と同じく待つ（読み直しの前に記録を残す）。
+            if (partialReceiveError) await logPromise;
+            else logPromise.catch((e) => toast(`入庫はできました。履歴の記録に失敗しました: ${toUserMessage(e)}`));
           }
           } catch (logErr) {
             // 一部だけ入ったときは、履歴の失敗より「一部だけ入った」を先に知らせる（読み直しは必ずさせる）
@@ -1844,7 +1848,7 @@ export function InboundListScreen({
             const transferIdMatch = transferIdStr.match(/(\d+)$/);
             const transferIdForUri = transferIdMatch ? transferIdMatch[1] : transferIdStr;
             const destinationLocationNameForLog = String(transferForShipment?.destinationName || transferForShipment?.destination?.name || inbound?.selectedDestinationName || "").trim();
-            await logInventoryChangeToApi({
+            const logPromise = logInventoryChangeToApi({
               activity: "inbound_transfer",
               locationId: locationGid,
               locationName: destinationLocationNameForLog,
@@ -1857,6 +1861,10 @@ export function InboundListScreen({
                 finalize,
               }),
             });
+            // 全部入ったときは記録を待たずに進む（12/26 T さん: 確定中が約 1 分・戻るも押せない）。appEventId は安定。
+            // 一部だけ入ったときは前と同じく待つ（読み直しの前に記録を残す）。
+            if (partialReceiveErrorMulti) await logPromise;
+            else logPromise.catch((e) => toast(`入庫はできました。履歴の記録に失敗しました: ${toUserMessage(e)}`));
           }
           } catch (logErr) {
             if (!partialReceiveErrorMulti) throw logErr;
