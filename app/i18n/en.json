@@ -9,16 +9,16 @@
   "nav.inventoryInfo": "Inventory",
   "nav.history": "Transfers",
   "nav.outboundRequests": "Transfer requests",
-  "nav.purchase": "Purchases",
-  "nav.order": "Orders",
+  "nav.purchase": "Receiving",
+  "nav.order": "Purchase orders",
   "nav.loss": "Losses",
   "nav.stocktake": "Stocktakes",
   "nav.adjustment": "Adjustments",
-  "nav.reservations": "Holds",
+  "nav.reservations": "Reservations",
   "nav.receipts": "Receipt editor",
   "nav.plan": "Plan",
   "reservationNav.settings": "Settings",
   "reservationNav.customers": "Customer data",
   "reservationNav.history": "History",
-  "reservationNav.label": "Hold menu"
+  "reservationNav.label": "Reservations menu"
 }
