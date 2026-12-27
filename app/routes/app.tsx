@@ -16,7 +16,7 @@ import type { ShopPlan } from "../utils/shop-plan.server";
 import { accessForShopPlan, fallbackShopPlan, getShopPlan } from "../utils/shop-plan.server";
 import { featureForAdminPath } from "../../extensions/common/planAccess.js";
 import { I18nProvider } from "../i18n/I18nProvider";
-import { resolveAppLocale } from "../i18n/translate";
+import { pickAppLocale } from "../i18n/translate";
 
 export type { ShopPlan, ShopPlanFeatures } from "../utils/shop-plan.server";
 
@@ -52,10 +52,11 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       return redirect(`/app/plan?required=${encodeURIComponent(feature)}`);
     }
 
+    const appLocale = pickAppLocale(url.searchParams.get("locale"), request.headers.get("Cookie"));
     // eslint-disable-next-line no-undef
     return data(
-      { apiKey: process.env.SHOPIFY_API_KEY || "", locale: resolveAppLocale(url.searchParams.get("locale")), shopPlan, storeHandle, reservationsEnabled: reservationsEnabled(), outboundRequestsEnabled: outboundRequestsEnabled(), showReservationPrivacy: await reservationPrivacyAvailable(session.shop) },
-      { headers: { "Cache-Control": "private, no-store" } }
+      { apiKey: process.env.SHOPIFY_API_KEY || "", locale: appLocale.locale, shopPlan, storeHandle, reservationsEnabled: reservationsEnabled(), outboundRequestsEnabled: outboundRequestsEnabled(), showReservationPrivacy: await reservationPrivacyAvailable(session.shop) },
+      { headers: { "Cache-Control": "private, no-store", ...(appLocale.setCookie ? { "Set-Cookie": appLocale.setCookie } : {}) } }
     );
   } catch (e) {
     // OAuth / App Bridge 用 Response はそのまま伝播（設定クリック時に 500 化しない）

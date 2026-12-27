@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync, readdirSync, existsSync } from "node:fs";
 import { join } from "node:path";
-import { createTranslate, interpolate, resolveAppLocale, dictionaryKeys } from "../app/i18n/translate.ts";
+import { createTranslate, interpolate, resolveAppLocale, dictionaryKeys, pickAppLocale, localeFromCookieHeader } from "../app/i18n/translate.ts";
 import { tr } from "../extensions/common/i18n.js";
 import { findJaStrings } from "../scripts/i18n/find-ja-strings.mjs";
 
@@ -107,4 +107,37 @@ test("日本語の文を探す道具: コメントは数えず、文と行を返
     { line: 2, text: '"出庫"' },
     { line: 5, text: ">入庫<" },
   ]);
+});
+
+test("一度分かった言語は画面を移っても保つ: URL の locale を cookie に残し、URL に無いときは cookie を使う", () => {
+  const first = pickAppLocale("en-US", null);
+  assert.equal(first.locale, "en");
+  assert.match(first.setCookie, /^pos_stock_locale=en; Path=\/; .*SameSite=None; Secure$/);
+  const cookie = first.setCookie.split(";")[0];
+  assert.deepEqual(pickAppLocale(null, `a=1; ${cookie}; b=2`), { locale: "en", setCookie: null });
+  assert.deepEqual(pickAppLocale("", null), { locale: "ja", setCookie: null });
+  assert.equal(pickAppLocale("ja-JP", "pos_stock_locale=en").locale, "ja");
+  assert.equal(localeFromCookieHeader("pos_stock_locale=fr"), null);
+  assert.equal(localeFromCookieHeader(undefined), null);
+});
+
+// 見直し P3（#79 8108153229）: POS が日本語のときは locales/ja.json の文が出るので、
+// tr("キー", "日本語") の日本語と ja.json の文が同じでなければならない（日本語の表示を 1 文字も変えない）。
+test("POS: tr() に渡した日本語と、そのタイルの locales/ja.json の文が同じ", () => {
+  const TR_CALL = /\btr\(\s*"([^"]+)"\s*,\s*"((?:[^"\\]|\\.)*)"/g;
+  const walk = (d) => readdirSync(d, { withFileTypes: true }).flatMap((e) =>
+    e.isDirectory() ? walk(join(d, e.name)) : /\.(jsx?|mjs)$/.test(e.name) ? [join(d, e.name)] : []);
+  const get = (o, k) => k.split(".").reduce((v, p) => (v && typeof v === "object" ? v[p] : undefined), o);
+  for (const ext of readdirSync("extensions")) {
+    const src = join("extensions", ext, "src");
+    if (!existsSync(src)) continue;
+    const jaPath = join("extensions", ext, "locales", "ja.json");
+    for (const f of walk(src)) {
+      for (const m of readFileSync(f, "utf8").matchAll(TR_CALL)) {
+        assert.ok(existsSync(jaPath), `${f}: tr("${m[1]}") を使うなら ${jaPath} が要る`);
+        const ja = JSON.parse(readFileSync(jaPath, "utf8"));
+        assert.equal(get(ja, m[1]), JSON.parse(`"${m[2]}"`), `${f}: ${m[1]}`);
+      }
+    }
+  }
 });

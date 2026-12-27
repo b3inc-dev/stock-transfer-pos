@@ -38,3 +38,35 @@ export function createTranslate(locale: AppLocale): Translate {
 export function dictionaryKeys(locale: AppLocale): string[] {
   return Object.keys(DICTIONARIES[locale]);
 }
+
+// 一度分かった言語は画面を移っても保つ（全アプリ共通の決め方 ⑤・#79 2026-12-27）。
+// 埋め込みの最初の読み込みの URL にだけ locale が付くので、分かったら cookie に残し、
+// URL に無い読み込み（再読み込み・別の画面を直接開く）では cookie を使う。
+export const LOCALE_COOKIE = "pos_stock_locale";
+
+/** Cookie ヘッダーから残した言語を読む。無ければ null。 */
+export function localeFromCookieHeader(header: string | null | undefined): AppLocale | null {
+  for (const part of String(header ?? "").split(";")) {
+    const [k, ...rest] = part.trim().split("=");
+    if (k === LOCALE_COOKIE) {
+      const v = decodeURIComponent(rest.join("=")).trim();
+      return v === "ja" || v === "en" ? v : null;
+    }
+  }
+  return null;
+}
+
+/**
+ * 言語を決める。URL の locale があればそれ（cookie に残す）、無ければ残した言語、どちらも無ければ日本語。
+ * 埋め込みの iframe なので cookie は SameSite=None; Secure。言語だけで、お店やスタッフの情報は入れない。
+ */
+export function pickAppLocale(urlLocale: string | null | undefined, cookieHeader: string | null | undefined): {
+  locale: AppLocale;
+  setCookie: string | null;
+} {
+  if (String(urlLocale ?? "").trim()) {
+    const locale = resolveAppLocale(urlLocale);
+    return { locale, setCookie: `${LOCALE_COOKIE}=${locale}; Path=/; Max-Age=31536000; SameSite=None; Secure` };
+  }
+  return { locale: localeFromCookieHeader(cookieHeader) ?? "ja", setCookie: null };
+}
