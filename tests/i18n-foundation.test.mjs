@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync, readdirSync, existsSync } from "node:fs";
 import { join } from "node:path";
-import { createTranslate, interpolate, resolveAppLocale, dictionaryKeys, pickAppLocale, localeFromCookieHeader } from "../app/i18n/translate.ts";
+import { createTranslate, interpolate, resolveAppLocale, dictionaryKeys, pickAppLocale, localeFromCookieHeader, chooseClientLocale } from "../app/i18n/translate.ts";
 import { tr } from "../extensions/common/i18n.js";
 import { findJaStrings } from "../scripts/i18n/find-ja-strings.mjs";
 
@@ -112,13 +112,27 @@ test("日本語の文を探す道具: コメントは数えず、文と行を返
 test("一度分かった言語は画面を移っても保つ: URL の locale を cookie に残し、URL に無いときは cookie を使う", () => {
   const first = pickAppLocale("en-US", null);
   assert.equal(first.locale, "en");
-  assert.match(first.setCookie, /^pos_stock_locale=en; Path=\/; .*SameSite=None; Secure$/);
+  assert.equal(first.source, "url");
+  assert.match(first.setCookie, /^pos_stock_locale=en; Path=\/; .*SameSite=None; Secure; Partitioned$/);
   const cookie = first.setCookie.split(";")[0];
-  assert.deepEqual(pickAppLocale(null, `a=1; ${cookie}; b=2`), { locale: "en", setCookie: null });
-  assert.deepEqual(pickAppLocale("", null), { locale: "ja", setCookie: null });
+  assert.deepEqual(pickAppLocale(null, `a=1; ${cookie}; b=2`), { locale: "en", source: "cookie", setCookie: null });
+  assert.deepEqual(pickAppLocale("", null), { locale: "ja", source: "default", setCookie: null });
   assert.equal(pickAppLocale("ja-JP", "pos_stock_locale=en").locale, "ja");
   assert.equal(localeFromCookieHeader("pos_stock_locale=fr"), null);
   assert.equal(localeFromCookieHeader(undefined), null);
+  // 壊れた cookie で例外にしない（見直し P3）
+  assert.equal(localeFromCookieHeader("pos_stock_locale=%E3"), null);
+  assert.deepEqual(pickAppLocale(null, "pos_stock_locale=%E3"), { locale: "ja", source: "default", setCookie: null });
+});
+
+test("画面側の言語: URL の新しい言語はタブに残した古い言語に勝つ・App Bridge が一番", () => {
+  // 見直し P3: タブに en が残っていても、新しく開いた URL が ja なら ja
+  assert.deepEqual(chooseClientLocale(null, "ja", "url", "en"), { locale: "ja", remember: true });
+  assert.deepEqual(chooseClientLocale("en-US", "ja", "url", "ja"), { locale: "en", remember: true });
+  // URL に無い読み込みでは、タブで前に分かった言語 → cookie → 日本語
+  assert.deepEqual(chooseClientLocale(null, "ja", "default", "en"), { locale: "en", remember: false });
+  assert.deepEqual(chooseClientLocale(null, "en", "cookie", null), { locale: "en", remember: true });
+  assert.deepEqual(chooseClientLocale(null, "ja", "default", null), { locale: "ja", remember: false });
 });
 
 // 見直し P3（#79 8108153229）: POS が日本語のときは locales/ja.json の文が出るので、
@@ -133,7 +147,12 @@ test("POS: tr() に渡した日本語と、そのタイルの locales/ja.json �
     if (!existsSync(src)) continue;
     const jaPath = join("extensions", ext, "locales", "ja.json");
     for (const f of walk(src)) {
-      for (const m of readFileSync(f, "utf8").matchAll(TR_CALL)) {
+      const code = readFileSync(f, "utf8");
+      // 見直し P3: 二重引用符の文字列で書かれていない tr(（'…'・`…`・変数）は、下の照合から漏れるので許さない
+      const calls = [...code.matchAll(/\btr\(/g)].length;
+      const checked = [...code.matchAll(TR_CALL)].length;
+      assert.equal(checked, calls, `${f}: tr( は tr("キー", "日本語" …) の形（二重引用符）で書く`);
+      for (const m of code.matchAll(TR_CALL)) {
         assert.ok(existsSync(jaPath), `${f}: tr("${m[1]}") を使うなら ${jaPath} が要る`);
         const ja = JSON.parse(readFileSync(jaPath, "utf8"));
         assert.equal(get(ja, m[1]), JSON.parse(`"${m[2]}"`), `${f}: ${m[1]}`);

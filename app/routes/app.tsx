@@ -55,7 +55,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     const appLocale = pickAppLocale(url.searchParams.get("locale"), request.headers.get("Cookie"));
     // eslint-disable-next-line no-undef
     return data(
-      { apiKey: process.env.SHOPIFY_API_KEY || "", locale: appLocale.locale, shopPlan, storeHandle, reservationsEnabled: reservationsEnabled(), outboundRequestsEnabled: outboundRequestsEnabled(), showReservationPrivacy: await reservationPrivacyAvailable(session.shop) },
+      { apiKey: process.env.SHOPIFY_API_KEY || "", locale: appLocale.locale, localeSource: appLocale.source, shopPlan, storeHandle, reservationsEnabled: reservationsEnabled(), outboundRequestsEnabled: outboundRequestsEnabled(), showReservationPrivacy: await reservationPrivacyAvailable(session.shop) },
       { headers: { "Cache-Control": "private, no-store", ...(appLocale.setCookie ? { "Set-Cookie": appLocale.setCookie } : {}) } }
     );
   } catch (e) {
@@ -77,7 +77,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
 const KEEPALIVE_INTERVAL_MS = 5 * 60 * 1000; // 5分（有料プランでも LB/プロキシのアイドル切断を防ぐ）
 
 export default function App() {
-  const { apiKey, locale, shopPlan, storeHandle, reservationsEnabled: showReservations, showReservationPrivacy, outboundRequestsEnabled: showOutboundRequests } = useLoaderData<typeof loader>();
+  const { apiKey, locale, localeSource, shopPlan, storeHandle, reservationsEnabled: showReservations, showReservationPrivacy, outboundRequestsEnabled: showOutboundRequests } = useLoaderData<typeof loader>();
   const navigation = useNavigation();
   const isLoading = navigation.state === "loading";
   const { features, distribution } = shopPlan;
@@ -115,7 +115,7 @@ export default function App() {
 
   return (
     <AppProvider embedded apiKey={apiKey}>
-      <I18nProvider initialLocale={locale}>
+      <I18nProvider initialLocale={locale} initialSource={localeSource}>
       {isLoading && (
         <div
           style={{

@@ -1,7 +1,7 @@
 // 管理画面で t() を使うための入れ物。app.tsx が locale を渡す。
 // 画面では `const { t } = useI18n();` → `t("common.cancel")`。
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import { createTranslate, resolveAppLocale, type AppLocale, type Translate } from "./translate";
+import { chooseClientLocale, createTranslate, type AppLocale, type AppLocaleSource, type Translate } from "./translate";
 
 type I18nValue = { locale: AppLocale; t: Translate };
 
@@ -34,14 +34,22 @@ function remember(locale: AppLocale) {
   }
 }
 
-export function I18nProvider({ initialLocale, children }: { initialLocale: AppLocale; children: ReactNode }) {
+export function I18nProvider({
+  initialLocale,
+  initialSource = "default",
+  children,
+}: {
+  initialLocale: AppLocale;
+  initialSource?: AppLocaleSource;
+  children: ReactNode;
+}) {
   const [locale, setLocale] = useState<AppLocale>(initialLocale);
   useEffect(() => {
-    // App Bridge が言語を知っていればそれ（今のスタッフの言語）。知らなければ、このタブで前に分かった言語。
-    const fromBridge = appBridgeLocale();
-    const next = fromBridge ? resolveAppLocale(fromBridge) : rememberedLocale();
-    if (next) setLocale(next);
-    if (fromBridge && next) remember(next);
+    const next = chooseClientLocale(appBridgeLocale(), initialLocale, initialSource, rememberedLocale());
+    setLocale(next.locale);
+    if (next.remember) remember(next.locale);
+    // 最初の 1 回だけ（画面を移っても入れ物は同じなので、決めた言語を保つ）
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const value = useMemo(() => ({ locale, t: createTranslate(locale) }), [locale]);
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;
