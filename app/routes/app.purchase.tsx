@@ -4,6 +4,7 @@ import type { LoaderFunctionArgs, ActionFunctionArgs } from "react-router";
 import { useLoaderData, useFetcher, useSearchParams, useRevalidator, useLocation, data } from "react-router";
 import { useState, useMemo, useEffect, useRef } from "react";
 import { authenticate } from "../shopify.server";
+import { CONFIRM_TAP_GUARD_MS, isConfirmTapTooSoon } from "../utils/confirm-tap-guard";
 import { withGraphQLRetry } from "../utils/graphql-with-retry";
 import shopify from "../shopify.server";
 import type { PurchaseEntry, OrderRequestItem, LocationNode } from "../types";
@@ -1070,6 +1071,25 @@ export default function PurchasePage() {
   const pendingCancelEntryIdRef = useRef<string | null>(null);
   // オーバーレイ等でクリアされないよう、送信専用 ref は handleCancel でだけセットし handleConfirmOk でだけ読んでクリアする
   const confirmSubmitEntryIdRef = useRef<string | null>(null);
+  // 窓が開いた時刻（開いた直後の 2 回目のタップで取り消しが始まらないように。app/utils/confirm-tap-guard.ts）
+  const confirmOpenedAtRef = useRef<number | null>(null);
+  // 0.5 秒たって押せるようになったか（それまでは窓のボタンを薄く見せる）
+  const [confirmArmed, setConfirmArmed] = useState(false);
+  const confirmArmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const confirmCancelButtonRef = useRef<HTMLButtonElement | null>(null);
+  // 窓を閉じたら・画面を離れたら 0.5 秒のタイマーを止める
+  useEffect(() => {
+    if (confirmModalOpen) return;
+    if (confirmArmTimerRef.current) clearTimeout(confirmArmTimerRef.current);
+    confirmArmTimerRef.current = null;
+  }, [confirmModalOpen]);
+  useEffect(() => () => {
+    if (confirmArmTimerRef.current) clearTimeout(confirmArmTimerRef.current);
+  }, []);
+  // 押せるようになったら「キャンセル」に focus（Esc・Enter をキーボードで使えるように。取り消す側には置かない）
+  useEffect(() => {
+    if (confirmModalOpen && confirmArmed) confirmCancelButtonRef.current?.focus();
+  }, [confirmModalOpen, confirmArmed]);
 
   const readValue = (e: unknown) => String((e as { currentTarget?: { value?: string }; currentValue?: { value?: string } })?.currentTarget?.value ?? (e as { currentValue?: { value?: string } })?.currentValue?.value ?? "");
 
@@ -1392,7 +1412,11 @@ export default function PurchasePage() {
   const handleCancel = (entry: PurchaseEntry) => {
     if (entry.status === "cancelled") return;
     const name = entry.purchaseName || entry.id;
-    setConfirmMessage(`この仕入（${name}）をキャンセルします。よろしいですか？`);
+    setConfirmMessage(
+      entry.status === "received"
+        ? `この仕入（${name}）を取り消します。入庫した数を、入庫したロケーションの在庫から減らします。`
+        : `この仕入（${name}）を取り消します。まだ入庫していないので、在庫は変わりません。`,
+    );
     setPendingCancelEntryId(entry.id);
     pendingCancelEntryIdRef.current = entry.id;
     confirmSubmitEntryIdRef.current = entry.id;
@@ -1402,10 +1426,27 @@ export default function PurchasePage() {
       setPendingCancelEntryId(null);
     });
     // 次のティックで開く（親オーバーレイの onClick が先に走って状態が競合しないようにする）
-    setTimeout(() => setConfirmModalOpen(true), 0);
+    setTimeout(() => {
+      confirmOpenedAtRef.current = Date.now();
+      setConfirmArmed(false);
+      setConfirmModalOpen(true);
+      if (confirmArmTimerRef.current) clearTimeout(confirmArmTimerRef.current);
+      confirmArmTimerRef.current = setTimeout(() => setConfirmArmed(true), CONFIRM_TAP_GUARD_MS);
+    }, 0);
+  };
+
+  /** 窓を閉じる（背景・「キャンセル」・Esc）。開いた直後の 2 回目のタップでは閉じない */
+  const closeConfirmIfArmed = () => {
+    if (isConfirmTapTooSoon(confirmOpenedAtRef.current, Date.now())) return;
+    setConfirmModalOpen(false);
+    setConfirmCallback(null);
+    setPendingCancelEntryId(null);
   };
 
   const handleConfirmOk = () => {
+    // 開いた直後のタップ（「取り消し」の 2 回目）は無視し、窓は開いたままにする
+    if (isConfirmTapTooSoon(confirmOpenedAtRef.current, Date.now())) return;
+    confirmOpenedAtRef.current = null;
     const entryId = confirmSubmitEntryIdRef.current ?? pendingCancelEntryIdRef.current ?? pendingCancelEntryId;
     confirmSubmitEntryIdRef.current = null;
     pendingCancelEntryIdRef.current = null;
@@ -3123,9 +3164,14 @@ export default function PurchasePage() {
             pointerEvents: "auto",
           }}
           onClick={() => {
-            setConfirmModalOpen(false);
-            setConfirmCallback(null);
-            setPendingCancelEntryId(null);
+            // 開いた直後の 2 回目のタップが背景に当たっても、窓を閉じない
+            closeConfirmIfArmed();
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              e.stopPropagation();
+              closeConfirmIfArmed();
+            }
           }}
         >
           <div
@@ -3144,7 +3190,7 @@ export default function PurchasePage() {
             onClick={(e) => e.stopPropagation()}
           >
             <div id="purchase-confirm-title" style={{ marginBottom: "16px", fontSize: "18px", fontWeight: "bold" }}>
-              仕入管理
+              仕入の取り消し
             </div>
             <div style={{ marginBottom: "24px", fontSize: "14px", whiteSpace: "pre-line", lineHeight: "1.6" }}>
               {confirmMessage}
@@ -3160,30 +3206,34 @@ export default function PurchasePage() {
                 onClick={(e) => {
                   e.preventDefault();
                   e.stopPropagation();
+                  // キーボード（Enter・Space）で押したときは mousedown が来ないので、ここで送る。
+                  // マウスで押したときは mousedown で送って窓が閉じているので、ここには来ない（来ても送り先が空で何もしない）
+                  if (e.detail === 0) handleConfirmOk();
                 }}
                 style={{
                   padding: "8px 16px",
                   minWidth: "100px",
-                  backgroundColor: "#2563eb",
+                  backgroundColor: "#dc3545",
                   color: "white",
                   border: "none",
                   borderRadius: "4px",
-                  cursor: "pointer",
+                  cursor: confirmArmed ? "pointer" : "default",
+                  opacity: confirmArmed ? 1 : 0.5,
                   fontSize: "14px",
                   position: "relative",
                   zIndex: 2147483647,
                 }}
               >
-                OK
+                取り消す
               </button>
               <button
+                ref={confirmCancelButtonRef}
                 type="button"
                 onClick={(e) => {
                   e.preventDefault();
                   e.stopPropagation();
-                  setConfirmModalOpen(false);
-                  setConfirmCallback(null);
-                  setPendingCancelEntryId(null);
+                  // 開いた直後の 2 回目のタップでは閉じない（背景と同じ）
+                  closeConfirmIfArmed();
                 }}
                 style={{
                   padding: "8px 16px",
@@ -3192,7 +3242,8 @@ export default function PurchasePage() {
                   color: "white",
                   border: "none",
                   borderRadius: "4px",
-                  cursor: "pointer",
+                  cursor: confirmArmed ? "pointer" : "default",
+                  opacity: confirmArmed ? 1 : 0.5,
                   fontSize: "14px",
                   position: "relative",
                   zIndex: 2147483647,
