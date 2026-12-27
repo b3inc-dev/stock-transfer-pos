@@ -35,8 +35,11 @@ function mergeDuplicateLine(kept, dup) {
   const merged = { ...kept };
   const a = toFiniteNumber(kept.actualQuantity);
   const b = toFiniteNumber(dup.actualQuantity);
+  // 触った行（counted）と触っていない行が重なったら、触った行の数を使う（0 と入れた数を消さない。未入力の確認の窓）
+  if (dup.counted && !kept.counted) merged.actualQuantity = dup.actualQuantity;
+  else if (kept.counted && !dup.counted) merged.actualQuantity = kept.actualQuantity;
   // スキャンは一致する全行を同じ値に更新するため、合算せず max を採用する
-  if (a === null) merged.actualQuantity = dup.actualQuantity;
+  else if (a === null) merged.actualQuantity = dup.actualQuantity;
   else if (b !== null && b > a) merged.actualQuantity = b;
   if (kept.stockLoading && !dup.stockLoading) {
     merged.currentQuantity = dup.currentQuantity;

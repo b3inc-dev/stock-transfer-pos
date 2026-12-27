@@ -81,3 +81,22 @@ export function normalizeStocktakeItems(items: StocktakeItemInput[], mode: Unent
 export function itemsToWriteInventory<T extends { currentQuantity: number; actualQuantity: number; unentered?: true }>(items: T[]): T[] {
   return items.filter((i) => !i.unentered && Number(i.actualQuantity) !== Number(i.currentQuantity));
 }
+
+/**
+ * サーバー：記録に保存済みの行（「保存」で未入力を null のまま残した行）を mode で決める。
+ * 数の入っている行・前に「在庫を変えずに確定」した行（unentered）はそのまま。null の行だけ決める。
+ */
+export function resolveStoredUnentered<T extends { currentQuantity?: unknown; actualQuantity?: unknown }>(
+  items: T[],
+  mode: UnenteredMode
+): Array<T & { currentQuantity: number; actualQuantity: number; delta: number; unentered?: true }> {
+  return (items ?? []).map((it) => {
+    const current = Number(it?.currentQuantity ?? 0) || 0;
+    if (!isUnenteredQuantity(it?.actualQuantity)) {
+      const actual = Number(it.actualQuantity);
+      return { ...it, currentQuantity: current, actualQuantity: actual, delta: actual - current };
+    }
+    if (mode === "zero") return { ...it, currentQuantity: current, actualQuantity: 0, delta: -current };
+    return { ...it, currentQuantity: current, actualQuantity: current, delta: 0, unentered: true as const };
+  });
+}

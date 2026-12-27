@@ -60,3 +60,28 @@ test("InventoryCountList.jsx: 窓で選んだ扱いで確定し、触った行�
   assert.match(src, /counted: Boolean\(l\?\.counted\)/, "下書きにも残す");
   assert.match(src, /\.\.\.\(i\.unentered \? \{ unentered: true \} : \{\}\)/, "サーバーへの完了報告に unentered を渡す");
 });
+
+test("見直し P2（12/27）：同じ商品の行が 2 つあり片方に入れたとき、入れた数が消えない", () => {
+  const typed = line(1, { id: "a", actualQuantity: 2, counted: true, currentQuantity: 5 });
+  const untouched = line(1, { id: "b", actualQuantity: 0, currentQuantity: 5 });
+  // 窓では数えない
+  assert.equal(summarizeUnenteredLines([typed, untouched]).count, 0);
+  // keep をかけても触っていない方を在庫の数に変えない
+  const applied = applyUnenteredModeToLines([untouched, typed], "keep");
+  assert.equal(applied[0].actualQuantity, 0);
+  assert.ok(!applied[0].unentered);
+  // まとめると触った行の数（2）になる（大きい方の 5 にしない）
+  const { lines } = dedupeLinesByIdentity(applied);
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].actualQuantity, 2);
+  // 逆の順でも同じ
+  const r2 = dedupeLinesByIdentity(applyUnenteredModeToLines([typed, untouched], "keep")).lines;
+  assert.equal(r2[0].actualQuantity, 2);
+});
+
+test("触った 0 の行と、在庫の数に変えた未入力の行が重なっても 0 のまま", () => {
+  const zeroTyped = line(1, { id: "a", actualQuantity: 0, counted: true, currentQuantity: 5 });
+  const other = line(1, { id: "b", actualQuantity: 5, currentQuantity: 5 }); // 前の下書きの 5
+  const { lines } = dedupeLinesByIdentity([other, zeroTyped]);
+  assert.equal(lines[0].actualQuantity, 0, "触った行の数を使う");
+});

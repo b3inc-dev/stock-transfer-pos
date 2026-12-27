@@ -11,7 +11,7 @@
  * 形は ConfirmAction（見出し・1 文・右下にキャンセルと実行）にそろえる。棚卸の画面は商品リストを自前の重ねた窓で
  * 出しているので、その上に重ねる自前の窓にしている（s-modal を自前の窓の中で開かない）。
  */
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { UnenteredMode } from "../utils/stocktake-unentered";
 
 export type StocktakeConfirmPreviewItem = { key: string; label: string };
@@ -38,6 +38,11 @@ export function StocktakeConfirmDialog({
 }) {
   const [mode, setMode] = useState<UnenteredMode>("keep");
   const baseId = "stocktake-confirm-" + useId().replace(/[^a-zA-Z0-9_-]/g, "");
+  const confirmButtonRef = useRef<HTMLButtonElement | null>(null);
+  // 開いたら「確定する」に focus を移す（キーボードで続けて操作できるように）
+  useEffect(() => {
+    if (open) confirmButtonRef.current?.focus();
+  }, [open]);
   // 開くたびにおすすめ（在庫を変えない）に戻す
   useEffect(() => {
     if (open) setMode("keep");
@@ -143,7 +148,9 @@ export function StocktakeConfirmDialog({
             onClick={() => onConfirm(mode)}
             disabled={busy}
             aria-busy={busy || undefined}
-            style={{ padding: "8px 14px", fontSize: "14px", borderRadius: "8px", border: "1px solid #2e7d32", background: "#2e7d32", color: "#fff", cursor: busy ? "not-allowed" : "pointer", opacity: busy ? 0.7 : 1 }}
+            // 主のボタンは黒（UI_RULES の主ボタン）
+            ref={confirmButtonRef}
+            style={{ padding: "8px 14px", fontSize: "14px", borderRadius: "8px", border: "1px solid #303030", background: "#303030", color: "#fff", cursor: busy ? "not-allowed" : "pointer", opacity: busy ? 0.7 : 1 }}
           >
             {busy ? "確定しています…" : "確定する"}
           </button>

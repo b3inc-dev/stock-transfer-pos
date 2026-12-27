@@ -15,7 +15,7 @@ import type { InventoryCountLike, InventoryCountEntryLike, InputLikeEvent } from
 import type { GraphQLUserError } from "../types/graphql-responses";
 import { adminPlanRedirect } from "../utils/plan-gate.server";
 import { COUNT_VERSION_CONFLICT_MESSAGE, precheckCountsVersion, saveCountAfterInventoryWrite } from "../utils/stocktake-save-after-inventory";
-import { UNENTERED_MODE_FIELD, itemsToWriteInventory, normalizeStocktakeItems, readUnenteredMode, summarizeUnentered, type UnenteredMode } from "../utils/stocktake-unentered";
+import { UNENTERED_MODE_FIELD, isUnenteredQuantity, itemsToWriteInventory, normalizeStocktakeItems, readUnenteredMode, resolveStoredUnentered, summarizeUnentered, type UnenteredMode } from "../utils/stocktake-unentered";
 import { StocktakeConfirmDialog } from "../components/stocktake-confirm-dialog";
 import { StatusBanner } from "../components/admin-ui";
 
@@ -4656,7 +4656,7 @@ async function handleInventoryCountAction({ request }: ActionFunctionArgs, meta:
     const count = inventoryCounts.find((c) => String(c.id) === String(countId) || normalizeIdForMatch(c.id) === normalizeIdForMatch(countId));
     if (!count) return { ok: false, error: "棚卸が見つかりません" as const };
     const groupItemsMap = (count as InventoryCountLike).groupItems && typeof (count as InventoryCountLike).groupItems === "object" ? { ...(count as InventoryCountLike).groupItems } : {};
-    const applyGroup = (gId: string, items: Array<{ inventoryItemId: string; actualQuantity: number; currentQuantity?: number; variantId?: string; sku?: string; title?: string }>) => {
+    const applyGroup = (gId: string, items: Array<{ inventoryItemId: string; actualQuantity: number | null; currentQuantity?: number; variantId?: string; sku?: string; title?: string }>) => {
       const existingGroup = getGroupItemsByKey(groupItemsMap as Record<string, unknown[]>, gId);
       const byItemId = new Map(items.map((i) => [String(i.inventoryItemId).trim(), i]));
       const merged =
@@ -4664,7 +4664,8 @@ async function handleInventoryCountAction({ request }: ActionFunctionArgs, meta:
           ? existingGroup.map((it: InventoryCountEntryLike) => {
               const id = String(it?.inventoryItemId ?? "").trim();
               const edited = byItemId.get(id);
-              if (edited != null && Number.isFinite(Number(edited.actualQuantity))) {
+              // 未入力（null）は今の数を残す（Number(null) は 0 になるので isUnenteredQuantity で見る）
+              if (edited != null && !isUnenteredQuantity(edited.actualQuantity)) {
                 const actual = Number(edited.actualQuantity);
                 const current = Number(it?.currentQuantity ?? 0);
                 return { ...it, actualQuantity: actual, delta: actual - current };
@@ -4673,7 +4674,9 @@ async function handleInventoryCountAction({ request }: ActionFunctionArgs, meta:
             })
           : items.map((i) => {
               const current = Number(i.currentQuantity ?? 0);
-              const actual = Number(i.actualQuantity ?? 0);
+              // 未入力は 0 にせず null のまま残す。確定（一括確定）の前の窓で扱いを選ぶ（見直し P1 12/27）
+              if (isUnenteredQuantity(i.actualQuantity)) return { ...i, currentQuantity: current, actualQuantity: null, delta: null };
+              const actual = Number(i.actualQuantity);
               return { ...i, currentQuantity: current, actualQuantity: actual, delta: actual - current };
             });
       const key = Object.keys(groupItemsMap).find((k) => normalizeIdForMatch(k) === normalizeIdForMatch(gId)) ?? gId;
@@ -4831,6 +4834,7 @@ async function handleInventoryCountAction({ request }: ActionFunctionArgs, meta:
     const groupItems = getGroupItemsByKey(groupItemsMap as Record<string, unknown[]>, groupId);
     if (groupItems.length === 0) return { ok: false, error: "このグループは確定されていません" as const };
     const toRevert = groupItems
+      .filter((it) => !isUnenteredQuantity((it as InventoryCountEntryLike)?.actualQuantity)) // 未入力（保存だけの null）の行は在庫を書いていないので戻さない
       .map((it: InventoryCountEntryLike) => ({ ...it, currentQuantity: Number(it?.currentQuantity ?? 0), actualQuantity: Number(it?.actualQuantity ?? 0) }))
       .filter((it: InventoryCountEntryLike) => it.currentQuantity !== it.actualQuantity);
     const shop = session?.shop ?? "";
@@ -4900,11 +4904,18 @@ async function handleInventoryCountAction({ request }: ActionFunctionArgs, meta:
     if (!versionCheck.ok) return { ok: false, error: versionCheck.error };
     const groupItemsMap = (count as InventoryCountLike).groupItems && typeof (count as InventoryCountLike).groupItems === "object" ? { ...(count as InventoryCountLike).groupItems } : {};
     const allIds = Array.isArray(count.productGroupIds) && count.productGroupIds.length > 0 ? count.productGroupIds : count.productGroupId ? [count.productGroupId] : [];
+    // 未入力（null）の行は、確認の窓で選んだ扱い（在庫を変えない／0）で決める（stocktake-unentered.ts）
+    const unenteredMode = readUnenteredMode(formData.get(UNENTERED_MODE_FIELD));
+    // 「保存」で記録だけあるグループの未入力（null）も同じ扱いで決める。0 として書かない（見直し P1 12/27）
+    for (const groupId of allIds) {
+      const existing = getGroupItemsByKey(groupItemsMap as Record<string, unknown[]>, groupId);
+      if (existing.length === 0) continue;
+      const key = Object.keys(groupItemsMap).find((k) => normalizeIdForMatch(k) === normalizeIdForMatch(groupId)) ?? groupId;
+      (groupItemsMap as Record<string, unknown[]>)[key] = resolveStoredUnentered(existing as Array<{ currentQuantity?: unknown; actualQuantity?: unknown }>, unenteredMode);
+    }
     const incompletePayload: Record<string, ReturnType<typeof normalizeStocktakeItems>> = {};
     if (incompleteGroupsJson) {
       try {
-        // 未入力（null）の行は、確認の窓で選んだ扱い（在庫を変えない／0）で決める（stocktake-unentered.ts）
-        const unenteredMode = readUnenteredMode(formData.get(UNENTERED_MODE_FIELD));
         const raw = JSON.parse(incompleteGroupsJson) as Record<string, Parameters<typeof normalizeStocktakeItems>[0]>;
         for (const [gId, list] of Object.entries(raw ?? {})) {
           if (Array.isArray(list)) incompletePayload[gId] = normalizeStocktakeItems(list, unenteredMode);
@@ -5009,7 +5020,8 @@ async function handleInventoryCountAction({ request }: ActionFunctionArgs, meta:
     for (const groupId of allIds) {
       const groupItems = getGroupItemsByKey(groupItemsMap as Record<string, unknown[]>, groupId);
       const toRevert = groupItems
-        .map((it: InventoryCountEntryLike) => ({ ...it, currentQuantity: Number(it?.currentQuantity ?? 0), actualQuantity: Number(it?.actualQuantity ?? 0) }))
+        .filter((it) => !isUnenteredQuantity((it as InventoryCountEntryLike)?.actualQuantity)) // 未入力（保存だけの null）の行は在庫を書いていないので戻さない
+      .map((it: InventoryCountEntryLike) => ({ ...it, currentQuantity: Number(it?.currentQuantity ?? 0), actualQuantity: Number(it?.actualQuantity ?? 0) }))
         .filter((it: InventoryCountEntryLike) => it.currentQuantity !== it.actualQuantity);
       if (toRevert.length > 0) {
         await adjustInventoryQuantitiesServer(admin, count.locationId, toRevert.map((it: InventoryCountEntryLike) => ({ inventoryItemId: it.inventoryItemId, quantity: it.currentQuantity })), null);
@@ -5784,15 +5796,28 @@ export default function InventoryCountPage() {
     }
   }, [historyActionFetcher.data, revalidator]);
 
-  // 商品リストの窓を閉じたら、その窓の操作の失敗の知らせも消す（別の棚卸を開いたときに古い失敗を出さない）
+  // 商品リストの窓を開いたら、前の失敗の知らせを消す（別の棚卸を開いたときに古い失敗を出さない）。
+  // 閉じたときは消さない（送っている間に閉じても、届いた失敗を画面の上に出す）
   useEffect(() => {
-    if (!modalOpen) setHistoryActionError(null);
+    if (modalOpen) setHistoryActionError(null);
   }, [modalOpen]);
 
   // 確定の前の確認の窓（実数が未入力の行の扱いを選ぶ。stocktake-confirm-dialog.tsx）
   // 送ったあとは、答えが返るまで「確定しています…」で窓を開いたままにし、返ったら閉じる
+  // fetcher の状態は送ったすぐあとはまだ idle のことがある（React Router は遷移として遅れて渡す）ので、
+  // 一度 idle 以外を見てから idle に戻ったときに閉じる（見直し P2 12/27）
+  const stocktakeConfirmSawBusyRef = useRef(false);
   useEffect(() => {
-    if (stocktakeConfirm?.submitted && historyActionFetcher.state === "idle") {
+    if (!stocktakeConfirm?.submitted) {
+      stocktakeConfirmSawBusyRef.current = false;
+      return;
+    }
+    if (historyActionFetcher.state !== "idle") {
+      stocktakeConfirmSawBusyRef.current = true;
+      return;
+    }
+    if (stocktakeConfirmSawBusyRef.current) {
+      stocktakeConfirmSawBusyRef.current = false;
       setStocktakeConfirm(null);
     }
   }, [stocktakeConfirm?.submitted, historyActionFetcher.state]);
@@ -6354,6 +6379,46 @@ export default function InventoryCountPage() {
   };
 
 
+  // 確定・取り消しなどの失敗のお知らせ枠（商品リストの窓が開いていれば窓の上、閉じていれば画面の上に 1 つだけ出す）
+  const historyActionErrorKind = !historyActionError
+    ? null
+    : historyActionError === COUNT_VERSION_CONFLICT_MESSAGE
+      ? "conflict"
+      : historyActionError.includes("在庫は反映しました")
+        ? "applied"
+        : "other";
+  const historyActionErrorBanner = historyActionError ? (
+                  <div style={{ marginBottom: "16px" }} data-stocktake-action-error="true">
+                    <StatusBanner
+                      tone="critical"
+                      heading={
+                        historyActionErrorKind === "conflict"
+                          ? "ほかの操作と重なったため、反映していません"
+                          : historyActionErrorKind === "applied"
+                            ? "在庫は反映しましたが、棚卸の記録を保存できませんでした"
+                            : "操作できませんでした"
+                      }
+                    >
+                      <p style={{ margin: "0 0 8px" }}>
+                        {historyActionErrorKind === "conflict"
+                          ? "この画面を開いたあとに、POS や別の画面で棚卸の記録が保存されました。在庫は変えていません。最新の内容を読み直してから、もう一度操作してください。"
+                          : historyActionError}
+                      </p>
+                      <button
+                        type="button"
+                        disabled={revalidator.state !== "idle"}
+                        onClick={() => {
+                          setHistoryActionError(null);
+                          revalidator.revalidate();
+                        }}
+                        style={{ padding: "6px 12px", fontSize: "13px", borderRadius: "6px", border: "1px solid #8a8a8a", background: "#fff", color: "#303030", cursor: revalidator.state === "idle" ? "pointer" : "not-allowed" }}
+                      >
+                        {revalidator.state !== "idle" ? "読み直しています…" : "最新の内容を読み直す"}
+                      </button>
+                    </StatusBanner>
+                  </div>
+  ) : null;
+
   return (
     <s-page heading="棚卸">
       <s-scroll-box padding="base">
@@ -6369,6 +6434,8 @@ export default function InventoryCountPage() {
               )}
             </div>
           )}
+          {/* 商品リストの窓を閉じたあとに届いた失敗も見えるよう、画面の上にも出す（窓が開いているときは窓の上だけ） */}
+          {historyActionError && !modalOpen ? historyActionErrorBanner : null}
           {/* 上部タブナビゲーション（設定画面とトンマナを揃える） */}
           <s-box padding="none">
             <div
@@ -8687,27 +8754,8 @@ export default function InventoryCountPage() {
                 </div>
 
                 {/* お知らせ枠は 1 つまで（UI_RULES 5 章）。確定・取り消しの失敗を先に出す */}
-                {historyActionError ? (
-                  <div style={{ marginBottom: "16px" }} data-stocktake-action-error="true">
-                    <StatusBanner tone="critical" heading={historyActionError === COUNT_VERSION_CONFLICT_MESSAGE ? "ほかの操作と重なったため、確定していません" : "操作できませんでした"}>
-                      <p style={{ margin: "0 0 8px" }}>
-                        {historyActionError === COUNT_VERSION_CONFLICT_MESSAGE
-                          ? "この画面を開いたあとに、POS や別の画面で棚卸の記録が保存されました。在庫は変えていません。最新の内容を読み直してから、もう一度確定してください。"
-                          : historyActionError}
-                      </p>
-                      <button
-                        type="button"
-                        disabled={revalidator.state !== "idle"}
-                        onClick={() => {
-                          setHistoryActionError(null);
-                          revalidator.revalidate();
-                        }}
-                        style={{ padding: "6px 12px", fontSize: "13px", borderRadius: "6px", border: "1px solid #8a8a8a", background: "#fff", color: "#303030", cursor: revalidator.state === "idle" ? "pointer" : "not-allowed" }}
-                      >
-                        {revalidator.state !== "idle" ? "読み直しています…" : "最新の内容を読み直す"}
-                      </button>
-                    </StatusBanner>
-                  </div>
+                {historyActionError && modalOpen ? (
+                  historyActionErrorBanner
                 ) : fetcher.data && !(fetcher.data as { ok?: boolean }).ok && (fetcher.data as { error?: string }).error && (
                   <div style={{ marginBottom: "16px", padding: "12px", backgroundColor: "#fef2f2", border: "1px solid #ef4444", borderRadius: "6px", fontSize: "13px", color: "#b91c1c" }}>
                     <strong>処理に失敗しました。</strong> {(fetcher.data as { error?: string }).error}
@@ -9693,14 +9741,20 @@ export default function InventoryCountPage() {
                         onClick={() => {
                           const allGroupIds = Array.isArray(modalCount.productGroupIds) && modalCount.productGroupIds.length > 0 ? modalCount.productGroupIds : modalCount.productGroupId ? [modalCount.productGroupId] : [];
                           const groupItemsMap = (modalCount as InventoryCountLike)?.groupItems && typeof (modalCount as InventoryCountLike).groupItems === "object" ? (modalCount as InventoryCountLike).groupItems : {};
-                          const groups: Record<string, Array<{ inventoryItemId: string; actualQuantity: number; currentQuantity?: number; variantId?: string; sku?: string; title?: string }>> = {};
+                          const groups: Record<string, Array<{ inventoryItemId: string; actualQuantity: number | null; currentQuantity?: number; variantId?: string; sku?: string; title?: string }>> = {};
                           for (const groupId of allGroupIds) {
                             const existing = getGroupItemsByKey(groupItemsMap as Record<string, unknown[]>, groupId);
                             const items = existing.length > 0 ? existing : getIncompleteProductsForGroup(groupId);
                             if (items.length === 0) continue;
+                            // 未完了のグループは入力した行だけ数にし、未入力は null のまま保存する（0 にしない。見直し P1 12/27）。
+                            // 1 行も入れていない未完了のグループは保存しない（記録だけ完了に見えるのを防ぐ）
+                            if (existing.length === 0 && !items.some((it: InventoryCountEntryLike) => enteredActualForIncomplete(groupId, it) != null)) continue;
                             groups[groupId] = items.map((it: InventoryCountEntryLike) => ({
                               inventoryItemId: it.inventoryItemId,
-                              actualQuantity: Number(modalEditedQuantities[groupId]?.[it.inventoryItemId] ?? it?.actualQuantity ?? 0),
+                              actualQuantity:
+                                existing.length > 0
+                                  ? (it?.actualQuantity == null ? null : Number(it.actualQuantity))
+                                  : enteredActualForIncomplete(groupId, it),
                               currentQuantity: Number(it?.currentQuantity ?? 0),
                               variantId: it.variantId,
                               sku: it.sku,
@@ -9747,7 +9801,6 @@ export default function InventoryCountPage() {
                           type="button"
                           disabled={isCountFullyCompleted || historyActionFetcher.state !== "idle" || !canConfirmAll}
                           onClick={() => {
-
                             const incompletePayload: Record<string, Array<{ inventoryItemId: string; currentQuantity: number; actualQuantity: number | null; variantId?: string; sku?: string; title?: string }>> = {};
                             for (const groupId of allGroupIds) {
                               const existing = getGroupItemsByKey(groupItemsMap as Record<string, unknown[]>, groupId);
@@ -9768,7 +9821,15 @@ export default function InventoryCountPage() {
                             openStocktakeConfirm({
                               heading: "未完了のグループを一括で確定しますか？",
                               description: "入力した実数で在庫数を更新します。",
-                              items: Object.values(incompletePayload).flat(),
+                              // 「保存」で記録だけあるグループの未入力（null）の行も数える（サーバーも同じ扱いで決める。見直し P1 12/27）
+                              items: [
+                                ...Object.values(incompletePayload).flat(),
+                                ...allGroupIds
+                                  .filter((gid) => !cancelledSet.has(normalizeIdForMatch(gid)))
+                                  .flatMap((gid) => getGroupItemsByKey(groupItemsMap as Record<string, unknown[]>, gid) as InventoryCountEntryLike[])
+                                  .filter((it) => it && !it.isExtra && it.actualQuantity == null)
+                                  .map((it) => ({ inventoryItemId: it.inventoryItemId, actualQuantity: null, sku: it.sku, title: it.title })),
+                              ],
                               submit: (mode) => {
                                 const fd = new FormData();
                                 fd.set("action", "confirm_stocktake_all");
