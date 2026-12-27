@@ -3,5 +3,22 @@
   "common.close": "Close",
   "common.save": "Save",
   "common.loading": "Loading…",
-  "common.itemsTotal": "{{count}} items · total {{total}}"
+  "common.itemsTotal": "{{count}} items · total {{total}}",
+  "nav.home": "Home",
+  "nav.settings": "Settings",
+  "nav.inventoryInfo": "Inventory",
+  "nav.history": "Transfers",
+  "nav.outboundRequests": "Transfer requests",
+  "nav.purchase": "Purchases",
+  "nav.order": "Orders",
+  "nav.loss": "Losses",
+  "nav.stocktake": "Stocktakes",
+  "nav.adjustment": "Adjustments",
+  "nav.reservations": "Holds",
+  "nav.receipts": "Receipt editor",
+  "nav.plan": "Plan",
+  "reservationNav.settings": "Settings",
+  "reservationNav.customers": "Customer data",
+  "reservationNav.history": "History",
+  "reservationNav.label": "Hold menu"
 }

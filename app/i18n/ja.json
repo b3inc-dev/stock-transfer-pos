@@ -3,5 +3,22 @@
   "common.close": "閉じる",
   "common.save": "保存",
   "common.loading": "読み込み中…",
-  "common.itemsTotal": "{{count}} 件・合計 {{total}}"
+  "common.itemsTotal": "{{count}} 件・合計 {{total}}",
+  "nav.home": "ホーム",
+  "nav.settings": "設定",
+  "nav.inventoryInfo": "在庫情報",
+  "nav.history": "入出庫",
+  "nav.outboundRequests": "出庫依頼",
+  "nav.purchase": "仕入",
+  "nav.order": "発注",
+  "nav.loss": "ロス",
+  "nav.stocktake": "棚卸",
+  "nav.adjustment": "調整",
+  "nav.reservations": "取置",
+  "nav.receipts": "レシート編集",
+  "nav.plan": "料金プラン",
+  "reservationNav.settings": "設定",
+  "reservationNav.customers": "顧客データ",
+  "reservationNav.history": "履歴",
+  "reservationNav.label": "取置のメニュー"
 }

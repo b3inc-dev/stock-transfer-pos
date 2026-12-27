@@ -11,7 +11,7 @@ import { reservationPrivacyAvailable, reservationsEnabled } from "../utils/reser
 import { authenticate } from "../shopify.server";
 import { withGraphQLRetry } from "../utils/graphql-with-retry";
 import { isInventoryCountReadOnlySubmission } from "../utils/inventory-count-revalidation";
-import { AppNavBar } from "../components/AppNavBar";
+import { AppNavBar, AppSideNav } from "../components/AppNavBar";
 import type { ShopPlan } from "../utils/shop-plan.server";
 import { accessForShopPlan, fallbackShopPlan, getShopPlan } from "../utils/shop-plan.server";
 import { featureForAdminPath } from "../../extensions/common/planAccess.js";
@@ -80,7 +80,6 @@ export default function App() {
   const { apiKey, locale, localeSource, shopPlan, storeHandle, reservationsEnabled: showReservations, showReservationPrivacy, outboundRequestsEnabled: showOutboundRequests } = useLoaderData<typeof loader>();
   const navigation = useNavigation();
   const isLoading = navigation.state === "loading";
-  const { features, distribution } = shopPlan;
   const keepaliveIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   useEffect(() => {
@@ -137,24 +136,7 @@ export default function App() {
         </div>
       )}
       {/* ホーム・設定・機能メニュー・料金プラン（最後） */}
-      {/* @ts-expect-error s-app-nav は App Bridge の Web コンポーネント */}
-      <s-app-nav>
-        {/* @ts-expect-error s-link は App Bridge の Web コンポーネント */}
-        <s-link href="/app" rel="home">ホーム</s-link>
-        {features.settings && <s-link href="/app/settings">設定</s-link>}
-        {features.inventoryInfo && <s-link href="/app/inventory-info">在庫情報</s-link>}
-        {features.history && <s-link href="/app/history">入出庫</s-link>}
-        {showOutboundRequests && features.outboundRequest && <s-link href="/app/outbound-requests">出庫依頼</s-link>}
-        {features.purchase && <s-link href="/app/purchase">仕入</s-link>}
-        {features.order && <s-link href="/app/order">発注</s-link>}
-        {features.loss && <s-link href="/app/loss">ロス</s-link>}
-        {features.stocktake && <s-link href="/app/inventory-count">棚卸</s-link>}
-        {((showReservations && features.reservation) || showReservationPrivacy) && <s-link href={showReservations && features.reservation ? "/app/reservations" : "/app/reservations/customer-data"}>取置</s-link>}
-        {features.adjustment && <s-link href="/app/adjustment">調整</s-link>}
-        {((showReservations && features.reservation) || (showOutboundRequests && features.outboundRequest)) && <s-link href="/app/receipts">レシート編集</s-link>}
-        {distribution === "public" && <s-link href="/app/plan">料金プラン</s-link>}
-      {/* @ts-expect-error s-app-nav 閉じタグ */}
-      </s-app-nav>
+      <AppSideNav shopPlan={shopPlan} showReservations={showReservations} showOutboundRequests={showOutboundRequests} showReservationPrivacy={showReservationPrivacy} />
       {/* 上部メニュー（s-app-nav が表示されない環境用・常に表示） */}
       <AppNavBar shopPlan={shopPlan} showReservations={showReservations} showOutboundRequests={showOutboundRequests} showReservationPrivacy={showReservationPrivacy} />
       {shopPlan.locationPlanMismatch && (
