@@ -15,6 +15,8 @@ import { AppNavBar } from "../components/AppNavBar";
 import type { ShopPlan } from "../utils/shop-plan.server";
 import { accessForShopPlan, fallbackShopPlan, getShopPlan } from "../utils/shop-plan.server";
 import { featureForAdminPath } from "../../extensions/common/planAccess.js";
+import { I18nProvider } from "../i18n/I18nProvider";
+import { resolveAppLocale } from "../i18n/translate";
 
 export type { ShopPlan, ShopPlanFeatures } from "../utils/shop-plan.server";
 
@@ -52,7 +54,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
 
     // eslint-disable-next-line no-undef
     return data(
-      { apiKey: process.env.SHOPIFY_API_KEY || "", shopPlan, storeHandle, reservationsEnabled: reservationsEnabled(), outboundRequestsEnabled: outboundRequestsEnabled(), showReservationPrivacy: await reservationPrivacyAvailable(session.shop) },
+      { apiKey: process.env.SHOPIFY_API_KEY || "", locale: resolveAppLocale(url.searchParams.get("locale")), shopPlan, storeHandle, reservationsEnabled: reservationsEnabled(), outboundRequestsEnabled: outboundRequestsEnabled(), showReservationPrivacy: await reservationPrivacyAvailable(session.shop) },
       { headers: { "Cache-Control": "private, no-store" } }
     );
   } catch (e) {
@@ -74,7 +76,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
 const KEEPALIVE_INTERVAL_MS = 5 * 60 * 1000; // 5分（有料プランでも LB/プロキシのアイドル切断を防ぐ）
 
 export default function App() {
-  const { apiKey, shopPlan, storeHandle, reservationsEnabled: showReservations, showReservationPrivacy, outboundRequestsEnabled: showOutboundRequests } = useLoaderData<typeof loader>();
+  const { apiKey, locale, shopPlan, storeHandle, reservationsEnabled: showReservations, showReservationPrivacy, outboundRequestsEnabled: showOutboundRequests } = useLoaderData<typeof loader>();
   const navigation = useNavigation();
   const isLoading = navigation.state === "loading";
   const { features, distribution } = shopPlan;
@@ -112,6 +114,7 @@ export default function App() {
 
   return (
     <AppProvider embedded apiKey={apiKey}>
+      <I18nProvider initialLocale={locale}>
       {isLoading && (
         <div
           style={{
@@ -201,6 +204,7 @@ export default function App() {
         </div>
       )}
       <Outlet context={{ shopPlan, storeHandle, reservationsEnabled: showReservations }} />
+      </I18nProvider>
     </AppProvider>
   );
 }
