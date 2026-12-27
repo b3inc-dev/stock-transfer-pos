@@ -39,66 +39,22 @@ export function dictionaryKeys(locale: AppLocale): string[] {
   return Object.keys(DICTIONARIES[locale]);
 }
 
-// 一度分かった言語は画面を移っても保つ（全アプリ共通の決め方 ⑤・#79 2026-12-27）。
-// 埋め込みの最初の読み込みの URL にだけ locale が付くので、分かったら cookie に残し、
-// URL に無い読み込み（再読み込み・別の画面を直接開く）では cookie を使う。
-export const LOCALE_COOKIE = "pos_stock_locale";
-export type AppLocaleSource = "url" | "cookie" | "default";
+// どこから言語を決めるか（全アプリ共通の決め方 ①〜⑥・#79 2026-12-27）。
+// - 使ってよいのは ①埋め込みの URL の locale ②サーバーのセッションのスタッフの言語（オンラインのトークンの associated_user.locale）だけ。
+// - ⑥ App Bridge の shopify.config.locale は使わない（既定値が en-US で、日本語のスタッフでも英語になることがある）。cookie にも残さない。
+// - どちらも無い読み込み（画面の移動）では、今の言語を保つ（画面側の入れ物が覚えている）。
+export type AppLocaleSource = "url" | "session";
 
-/** Cookie ヘッダーから残した言語を読む。無ければ null。 */
-export function localeFromCookieHeader(header: string | null | undefined): AppLocale | null {
-  for (const part of String(header ?? "").split(";")) {
-    const [k, ...rest] = part.trim().split("=");
-    if (k === LOCALE_COOKIE) {
-      let v = "";
-      try {
-        v = decodeURIComponent(rest.join("=")).trim();
-      } catch {
-        return null; // 壊れた cookie（%E3 だけ など）は無いものとして扱う
-      }
-      return v === "ja" || v === "en" ? v : null;
-    }
-  }
-  return null;
+export function pickAppLocale(
+  urlLocale: string | null | undefined,
+  sessionLocale: string | null | undefined,
+): { locale: AppLocale | null; source: AppLocaleSource | null } {
+  if (String(urlLocale ?? "").trim()) return { locale: resolveAppLocale(urlLocale), source: "url" };
+  if (String(sessionLocale ?? "").trim()) return { locale: resolveAppLocale(sessionLocale), source: "session" };
+  return { locale: null, source: null };
 }
 
-/**
- * 言語を決める。URL の locale があればそれ（cookie に残す）、無ければ残した言語、どちらも無ければ日本語。
- * 埋め込みの iframe なので cookie は SameSite=None; Secure; Partitioned（サードパーティ cookie が止められても
- * このアプリの iframe の中だけで使える形）。言語だけで、お店やスタッフの情報は入れない。
- * source は、言語をどこから知ったか（画面側で、URL の新しい言語をタブに残した古い言語より優先するため）。
- */
-export function pickAppLocale(urlLocale: string | null | undefined, cookieHeader: string | null | undefined): {
-  locale: AppLocale;
-  source: AppLocaleSource;
-  setCookie: string | null;
-} {
-  if (String(urlLocale ?? "").trim()) {
-    const locale = resolveAppLocale(urlLocale);
-    return {
-      locale,
-      source: "url",
-      setCookie: `${LOCALE_COOKIE}=${locale}; Path=/; Max-Age=31536000; SameSite=None; Secure; Partitioned`,
-    };
-  }
-  const fromCookie = localeFromCookieHeader(cookieHeader);
-  if (fromCookie) return { locale: fromCookie, source: "cookie", setCookie: null };
-  return { locale: "ja", source: "default", setCookie: null };
-}
-
-/**
- * 画面で使う言語を決める（試験できるよう、ブラウザに触らない形で切り出し）。
- * 順番: App Bridge の言語（今のスタッフの言語）→ この読み込みの URL の locale → このタブで前に分かった言語
- * → cookie に残した言語 → 日本語。URL の新しい言語は、タブに残した古い言語より優先する。
- */
-export function chooseClientLocale(
-  fromBridge: string | null,
-  initialLocale: AppLocale,
-  initialSource: AppLocaleSource,
-  remembered: AppLocale | null,
-): { locale: AppLocale; remember: boolean } {
-  if (fromBridge) return { locale: resolveAppLocale(fromBridge), remember: true };
-  if (initialSource === "url") return { locale: initialLocale, remember: true };
-  if (remembered) return { locale: remembered, remember: false };
-  return { locale: initialLocale, remember: initialSource === "cookie" };
+/** 画面側: サーバーが言語を知っていればそれ、知らなければ今の言語のまま（最初は日本語）。 */
+export function chooseClientLocale(current: AppLocale | null, fromServer: AppLocale | null): AppLocale {
+  return fromServer ?? current ?? "ja";
 }

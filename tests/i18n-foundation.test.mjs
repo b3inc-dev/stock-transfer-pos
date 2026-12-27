@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync, readdirSync, existsSync } from "node:fs";
 import { join } from "node:path";
-import { createTranslate, interpolate, resolveAppLocale, dictionaryKeys, pickAppLocale, localeFromCookieHeader, chooseClientLocale } from "../app/i18n/translate.ts";
+import { createTranslate, interpolate, resolveAppLocale, dictionaryKeys, pickAppLocale, chooseClientLocale } from "../app/i18n/translate.ts";
 import { tr } from "../extensions/common/i18n.js";
 import { findJaStrings } from "../scripts/i18n/find-ja-strings.mjs";
 
@@ -109,30 +109,31 @@ test("日本語の文を探す道具: コメントは数えず、文と行を返
   ]);
 });
 
-test("一度分かった言語は画面を移っても保つ: URL の locale を cookie に残し、URL に無いときは cookie を使う", () => {
-  const first = pickAppLocale("en-US", null);
-  assert.equal(first.locale, "en");
-  assert.equal(first.source, "url");
-  assert.match(first.setCookie, /^pos_stock_locale=en; Path=\/; .*SameSite=None; Secure; Partitioned$/);
-  const cookie = first.setCookie.split(";")[0];
-  assert.deepEqual(pickAppLocale(null, `a=1; ${cookie}; b=2`), { locale: "en", source: "cookie", setCookie: null });
-  assert.deepEqual(pickAppLocale("", null), { locale: "ja", source: "default", setCookie: null });
-  assert.equal(pickAppLocale("ja-JP", "pos_stock_locale=en").locale, "ja");
-  assert.equal(localeFromCookieHeader("pos_stock_locale=fr"), null);
-  assert.equal(localeFromCookieHeader(undefined), null);
-  // 壊れた cookie で例外にしない（見直し P3）
-  assert.equal(localeFromCookieHeader("pos_stock_locale=%E3"), null);
-  assert.deepEqual(pickAppLocale(null, "pos_stock_locale=%E3"), { locale: "ja", source: "default", setCookie: null });
+test("言語は URL の locale → セッションのスタッフの言語の順。どちらも無ければ決めない", () => {
+  assert.deepEqual(pickAppLocale("en-US", "ja"), { locale: "en", source: "url" });
+  assert.deepEqual(pickAppLocale("ja", "en"), { locale: "ja", source: "url" });
+  assert.deepEqual(pickAppLocale(null, "en"), { locale: "en", source: "session" });
+  assert.deepEqual(pickAppLocale("", "ja-JP"), { locale: "ja", source: "session" });
+  assert.deepEqual(pickAppLocale(null, undefined), { locale: null, source: null });
+  assert.deepEqual(pickAppLocale("  ", ""), { locale: null, source: null });
 });
 
-test("画面側の言語: URL の新しい言語はタブに残した古い言語に勝つ・App Bridge が一番", () => {
-  // 見直し P3: タブに en が残っていても、新しく開いた URL が ja なら ja
-  assert.deepEqual(chooseClientLocale(null, "ja", "url", "en"), { locale: "ja", remember: true });
-  assert.deepEqual(chooseClientLocale("en-US", "ja", "url", "ja"), { locale: "en", remember: true });
-  // URL に無い読み込みでは、タブで前に分かった言語 → cookie → 日本語
-  assert.deepEqual(chooseClientLocale(null, "ja", "default", "en"), { locale: "en", remember: false });
-  assert.deepEqual(chooseClientLocale(null, "en", "cookie", null), { locale: "en", remember: true });
-  assert.deepEqual(chooseClientLocale(null, "ja", "default", null), { locale: "ja", remember: false });
+test("画面側: サーバーが言語を知らない読み込みでは今の言語を保つ（最初は日本語）", () => {
+  assert.equal(chooseClientLocale(null, null), "ja");
+  assert.equal(chooseClientLocale("en", null), "en");
+  assert.equal(chooseClientLocale("en", "ja"), "ja");
+  assert.equal(chooseClientLocale(null, "en"), "en");
+});
+
+// 全アプリ共通の決め方 ⑥（#79 8121077936）: App Bridge の言語は既定値が en-US なので使わない。cookie にも残さない。
+test("⑥ App Bridge の shopify.config.locale・cookie・sessionStorage を言語に使わない", () => {
+  for (const f of ["app/i18n/I18nProvider.tsx", "app/i18n/translate.ts", "app/routes/app.tsx"]) {
+    const code = readFileSync(f, "utf8").replace(/\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "");
+    assert.ok(!/config\??\.locale/.test(code), `${f}: shopify.config.locale を読んでいる`);
+    assert.ok(!/pos_stock_locale|Set-Cookie|sessionStorage/.test(code), `${f}: 言語を cookie・sessionStorage に残している`);
+  }
+  const app = readFileSync("app/routes/app.tsx", "utf8");
+  assert.match(app, /pickAppLocale\(url\.searchParams\.get\("locale"\), session\.onlineAccessInfo\?\.associated_user\?\.locale\)/);
 });
 
 // 見直し P3（#79 8108153229）: POS が日本語のときは locales/ja.json の文が出るので、

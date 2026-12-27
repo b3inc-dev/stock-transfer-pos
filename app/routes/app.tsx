@@ -52,11 +52,11 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       return redirect(`/app/plan?required=${encodeURIComponent(feature)}`);
     }
 
-    const appLocale = pickAppLocale(url.searchParams.get("locale"), request.headers.get("Cookie"));
+    const appLocale = pickAppLocale(url.searchParams.get("locale"), session.onlineAccessInfo?.associated_user?.locale);
     // eslint-disable-next-line no-undef
     return data(
-      { apiKey: process.env.SHOPIFY_API_KEY || "", locale: appLocale.locale, localeSource: appLocale.source, shopPlan, storeHandle, reservationsEnabled: reservationsEnabled(), outboundRequestsEnabled: outboundRequestsEnabled(), showReservationPrivacy: await reservationPrivacyAvailable(session.shop) },
-      { headers: { "Cache-Control": "private, no-store", ...(appLocale.setCookie ? { "Set-Cookie": appLocale.setCookie } : {}) } }
+      { apiKey: process.env.SHOPIFY_API_KEY || "", locale: appLocale.locale, shopPlan, storeHandle, reservationsEnabled: reservationsEnabled(), outboundRequestsEnabled: outboundRequestsEnabled(), showReservationPrivacy: await reservationPrivacyAvailable(session.shop) },
+      { headers: { "Cache-Control": "private, no-store" } }
     );
   } catch (e) {
     // OAuth / App Bridge 用 Response はそのまま伝播（設定クリック時に 500 化しない）
@@ -77,7 +77,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
 const KEEPALIVE_INTERVAL_MS = 5 * 60 * 1000; // 5分（有料プランでも LB/プロキシのアイドル切断を防ぐ）
 
 export default function App() {
-  const { apiKey, locale, localeSource, shopPlan, storeHandle, reservationsEnabled: showReservations, showReservationPrivacy, outboundRequestsEnabled: showOutboundRequests } = useLoaderData<typeof loader>();
+  const { apiKey, locale, shopPlan, storeHandle, reservationsEnabled: showReservations, showReservationPrivacy, outboundRequestsEnabled: showOutboundRequests } = useLoaderData<typeof loader>();
   const navigation = useNavigation();
   const isLoading = navigation.state === "loading";
   const { features, distribution } = shopPlan;
@@ -115,7 +115,7 @@ export default function App() {
 
   return (
     <AppProvider embedded apiKey={apiKey}>
-      <I18nProvider initialLocale={locale} initialSource={localeSource}>
+      <I18nProvider serverLocale={locale}>
       {isLoading && (
         <div
           style={{
