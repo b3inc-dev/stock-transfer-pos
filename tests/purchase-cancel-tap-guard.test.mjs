@@ -19,7 +19,7 @@ test("管理画面の仕入: 「取り消す」と背景の両方で、開いた
   // 無視の判定は送る前
   assert.ok(ok.indexOf("isConfirmTapTooSoon") < ok.indexOf("fetcher.submit"));
   const dialog = src.slice(src.indexOf('aria-labelledby="purchase-confirm-title"'), src.indexOf('id="purchase-confirm-title"'));
-  assert.match(dialog, /isConfirmTapTooSoon\(confirmOpenedAtRef\.current, Date\.now\(\)\)\) return;/);
+  assert.match(dialog, /closeConfirmIfArmed\(\);/);
   // 窓を開くときに時刻を残す
   assert.match(src, /confirmOpenedAtRef\.current = Date\.now\(\);\s*setConfirmArmed\(false\);\s*setConfirmModalOpen\(true\);/);
   // 窓の形（全アプリの決まり: 見出し「◯◯の取り消し」・赤い「取り消す」）
@@ -35,11 +35,22 @@ test("見直し P3: キーボードでも取り消せる・窓の「キャンセ
   assert.match(dialog, /if \(e\.detail === 0\) handleConfirmOk\(\);/);
   // 窓の「キャンセル」も開いた直後は閉じない
   const cancelBtn = dialog.slice(dialog.indexOf("取り消す"));
-  assert.match(cancelBtn, /isConfirmTapTooSoon\(confirmOpenedAtRef\.current, Date\.now\(\)\)\) return;\s*setConfirmModalOpen\(false\);/);
+  assert.match(cancelBtn, /closeConfirmIfArmed\(\);/);
   // 0.5 秒の間は 2 つのボタンを薄く
   assert.equal((dialog.match(/opacity: confirmArmed \? 1 : 0\.5/g) || []).length, 2);
   assert.match(src, /setTimeout\(\(\) => setConfirmArmed\(true\), CONFIRM_TAP_GUARD_MS\);/);
   // 入庫済みか未入庫かで、在庫がどうなるかを書く
   assert.match(src, /入庫した数を、入庫したロケーションの在庫から減らします。/);
   assert.match(src, /まだ入庫していないので、在庫は変わりません。/);
+});
+
+test("見直し P3: 押せるようになったら「キャンセル」に focus・Esc で閉じる（0.5 秒の守りつき）・タイマーを止める", () => {
+  const src = readFileSync("app/routes/app.purchase.tsx", "utf8");
+  assert.match(src, /if \(confirmModalOpen && confirmArmed\) confirmCancelButtonRef\.current\?\.focus\(\);/);
+  assert.match(src, /ref=\{confirmCancelButtonRef\}/);
+  assert.match(src, /if \(e\.key === "Escape"\) \{\s*e\.stopPropagation\(\);\s*closeConfirmIfArmed\(\);/);
+  const close = src.slice(src.indexOf("const closeConfirmIfArmed = () => {"), src.indexOf("const handleConfirmOk"));
+  assert.ok(close.indexOf("isConfirmTapTooSoon") < close.indexOf("setConfirmModalOpen(false)"));
+  assert.match(src, /confirmArmTimerRef\.current = setTimeout\(\(\) => setConfirmArmed\(true\), CONFIRM_TAP_GUARD_MS\);/);
+  assert.match(src, /if \(confirmArmTimerRef\.current\) clearTimeout\(confirmArmTimerRef\.current\);/);
 });

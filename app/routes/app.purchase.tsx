@@ -1075,6 +1075,21 @@ export default function PurchasePage() {
   const confirmOpenedAtRef = useRef<number | null>(null);
   // 0.5 秒たって押せるようになったか（それまでは窓のボタンを薄く見せる）
   const [confirmArmed, setConfirmArmed] = useState(false);
+  const confirmArmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const confirmCancelButtonRef = useRef<HTMLButtonElement | null>(null);
+  // 窓を閉じたら・画面を離れたら 0.5 秒のタイマーを止める
+  useEffect(() => {
+    if (confirmModalOpen) return;
+    if (confirmArmTimerRef.current) clearTimeout(confirmArmTimerRef.current);
+    confirmArmTimerRef.current = null;
+  }, [confirmModalOpen]);
+  useEffect(() => () => {
+    if (confirmArmTimerRef.current) clearTimeout(confirmArmTimerRef.current);
+  }, []);
+  // 押せるようになったら「キャンセル」に focus（Esc・Enter をキーボードで使えるように。取り消す側には置かない）
+  useEffect(() => {
+    if (confirmModalOpen && confirmArmed) confirmCancelButtonRef.current?.focus();
+  }, [confirmModalOpen, confirmArmed]);
 
   const readValue = (e: unknown) => String((e as { currentTarget?: { value?: string }; currentValue?: { value?: string } })?.currentTarget?.value ?? (e as { currentValue?: { value?: string } })?.currentValue?.value ?? "");
 
@@ -1415,8 +1430,17 @@ export default function PurchasePage() {
       confirmOpenedAtRef.current = Date.now();
       setConfirmArmed(false);
       setConfirmModalOpen(true);
-      setTimeout(() => setConfirmArmed(true), CONFIRM_TAP_GUARD_MS);
+      if (confirmArmTimerRef.current) clearTimeout(confirmArmTimerRef.current);
+      confirmArmTimerRef.current = setTimeout(() => setConfirmArmed(true), CONFIRM_TAP_GUARD_MS);
     }, 0);
+  };
+
+  /** 窓を閉じる（背景・「キャンセル」・Esc）。開いた直後の 2 回目のタップでは閉じない */
+  const closeConfirmIfArmed = () => {
+    if (isConfirmTapTooSoon(confirmOpenedAtRef.current, Date.now())) return;
+    setConfirmModalOpen(false);
+    setConfirmCallback(null);
+    setPendingCancelEntryId(null);
   };
 
   const handleConfirmOk = () => {
@@ -3141,10 +3165,13 @@ export default function PurchasePage() {
           }}
           onClick={() => {
             // 開いた直後の 2 回目のタップが背景に当たっても、窓を閉じない
-            if (isConfirmTapTooSoon(confirmOpenedAtRef.current, Date.now())) return;
-            setConfirmModalOpen(false);
-            setConfirmCallback(null);
-            setPendingCancelEntryId(null);
+            closeConfirmIfArmed();
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              e.stopPropagation();
+              closeConfirmIfArmed();
+            }
           }}
         >
           <div
@@ -3200,15 +3227,13 @@ export default function PurchasePage() {
                 取り消す
               </button>
               <button
+                ref={confirmCancelButtonRef}
                 type="button"
                 onClick={(e) => {
                   e.preventDefault();
                   e.stopPropagation();
                   // 開いた直後の 2 回目のタップでは閉じない（背景と同じ）
-                  if (isConfirmTapTooSoon(confirmOpenedAtRef.current, Date.now())) return;
-                  setConfirmModalOpen(false);
-                  setConfirmCallback(null);
-                  setPendingCancelEntryId(null);
+                  closeConfirmIfArmed();
                 }}
                 style={{
                   padding: "8px 16px",
