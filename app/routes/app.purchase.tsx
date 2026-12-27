@@ -4,6 +4,7 @@ import type { LoaderFunctionArgs, ActionFunctionArgs } from "react-router";
 import { useLoaderData, useFetcher, useSearchParams, useRevalidator, useLocation, data } from "react-router";
 import { useState, useMemo, useEffect, useRef } from "react";
 import { authenticate } from "../shopify.server";
+import { isConfirmTapTooSoon } from "../utils/confirm-tap-guard";
 import { withGraphQLRetry } from "../utils/graphql-with-retry";
 import shopify from "../shopify.server";
 import type { PurchaseEntry, OrderRequestItem, LocationNode } from "../types";
@@ -1070,6 +1071,8 @@ export default function PurchasePage() {
   const pendingCancelEntryIdRef = useRef<string | null>(null);
   // オーバーレイ等でクリアされないよう、送信専用 ref は handleCancel でだけセットし handleConfirmOk でだけ読んでクリアする
   const confirmSubmitEntryIdRef = useRef<string | null>(null);
+  // 窓が開いた時刻（開いた直後の 2 回目のタップで取り消しが始まらないように。app/utils/confirm-tap-guard.ts）
+  const confirmOpenedAtRef = useRef<number | null>(null);
 
   const readValue = (e: unknown) => String((e as { currentTarget?: { value?: string }; currentValue?: { value?: string } })?.currentTarget?.value ?? (e as { currentValue?: { value?: string } })?.currentValue?.value ?? "");
 
@@ -1392,7 +1395,7 @@ export default function PurchasePage() {
   const handleCancel = (entry: PurchaseEntry) => {
     if (entry.status === "cancelled") return;
     const name = entry.purchaseName || entry.id;
-    setConfirmMessage(`この仕入（${name}）をキャンセルします。よろしいですか？`);
+    setConfirmMessage(`この仕入（${name}）を取り消します。よろしいですか？`);
     setPendingCancelEntryId(entry.id);
     pendingCancelEntryIdRef.current = entry.id;
     confirmSubmitEntryIdRef.current = entry.id;
@@ -1402,10 +1405,16 @@ export default function PurchasePage() {
       setPendingCancelEntryId(null);
     });
     // 次のティックで開く（親オーバーレイの onClick が先に走って状態が競合しないようにする）
-    setTimeout(() => setConfirmModalOpen(true), 0);
+    setTimeout(() => {
+      confirmOpenedAtRef.current = Date.now();
+      setConfirmModalOpen(true);
+    }, 0);
   };
 
   const handleConfirmOk = () => {
+    // 開いた直後のタップ（「取り消し」の 2 回目）は無視し、窓は開いたままにする
+    if (isConfirmTapTooSoon(confirmOpenedAtRef.current, Date.now())) return;
+    confirmOpenedAtRef.current = null;
     const entryId = confirmSubmitEntryIdRef.current ?? pendingCancelEntryIdRef.current ?? pendingCancelEntryId;
     confirmSubmitEntryIdRef.current = null;
     pendingCancelEntryIdRef.current = null;
@@ -3123,6 +3132,8 @@ export default function PurchasePage() {
             pointerEvents: "auto",
           }}
           onClick={() => {
+            // 開いた直後の 2 回目のタップが背景に当たっても、窓を閉じない
+            if (isConfirmTapTooSoon(confirmOpenedAtRef.current, Date.now())) return;
             setConfirmModalOpen(false);
             setConfirmCallback(null);
             setPendingCancelEntryId(null);
@@ -3144,7 +3155,7 @@ export default function PurchasePage() {
             onClick={(e) => e.stopPropagation()}
           >
             <div id="purchase-confirm-title" style={{ marginBottom: "16px", fontSize: "18px", fontWeight: "bold" }}>
-              仕入管理
+              仕入の取り消し
             </div>
             <div style={{ marginBottom: "24px", fontSize: "14px", whiteSpace: "pre-line", lineHeight: "1.6" }}>
               {confirmMessage}
@@ -3164,7 +3175,7 @@ export default function PurchasePage() {
                 style={{
                   padding: "8px 16px",
                   minWidth: "100px",
-                  backgroundColor: "#2563eb",
+                  backgroundColor: "#dc3545",
                   color: "white",
                   border: "none",
                   borderRadius: "4px",
@@ -3174,7 +3185,7 @@ export default function PurchasePage() {
                   zIndex: 2147483647,
                 }}
               >
-                OK
+                取り消す
               </button>
               <button
                 type="button"
