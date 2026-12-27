@@ -109,3 +109,21 @@ describe("app.inventory-count.tsx", () => {
     assert.match(src, /<StatusBanner tone="critical" heading=\{historyActionError === COUNT_VERSION_CONFLICT_MESSAGE/);
   });
 });
+
+describe("POS の完了報告（mergePendingCompleteIntoCounts）", async () => {
+  const { mergePendingCompleteIntoCounts } = await import("../app/utils/stocktake-pending-complete-merge.ts");
+  it("unentered は差分 0 のときだけ記録に残す", () => {
+    const r = mergePendingCompleteIntoCounts({
+      inventoryCounts: [{ id: "c1", productGroupIds: ["g1"], groupItems: {} }],
+      countId: "c1",
+      completedGroups: [{ groupId: "g1", items: [
+        { inventoryItemId: "1", currentQuantity: 30, actualQuantity: 30, unentered: true },
+        { inventoryItemId: "2", currentQuantity: 5, actualQuantity: 0, unentered: true },
+      ] }],
+      nowIso: "2026-12-27T00:00:00Z",
+    });
+    const items = r.savedCount.groupItems.g1;
+    assert.equal(items[0].unentered, true);
+    assert.equal(items[1].unentered, undefined, "差分がある行に unentered は付けない");
+  });
+});

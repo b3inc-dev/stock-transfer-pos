@@ -44,6 +44,8 @@ function mergeDuplicateLine(kept, dup) {
     merged.stockError = dup.stockError;
   }
   if (kept.isExtra && !dup.isExtra) merged.isExtra = false;
+  // どちらかの行を触っていれば「入力済み」（未入力の確認の窓。stocktakeUnentered.js）
+  if (dup.counted) merged.counted = true;
   for (const k of ["inventoryItemId", "variantId", "sku", "barcode", "imageUrl", "productTitle", "variantTitle"]) {
     if ((merged[k] === null || merged[k] === undefined || merged[k] === "") && dup[k]) merged[k] = dup[k];
   }

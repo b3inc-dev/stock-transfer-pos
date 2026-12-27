@@ -25,6 +25,8 @@ export type PendingCompleteMergeItem = {
   variantId?: string;
   sku?: string;
   title?: string;
+  /** 未入力のまま「在庫を変えずに確定」した行 */
+  unentered?: boolean;
 };
 
 export type PendingCompleteMergeGroup = {
@@ -102,6 +104,8 @@ export function mergePendingCompleteIntoCounts(args: {
       currentQuantity: Number(i.currentQuantity),
       actualQuantity: Number(i.actualQuantity),
       delta: Number(i.actualQuantity) - Number(i.currentQuantity),
+      // 未入力のまま「在庫を変えずに確定」した行（POS の確認の窓。stocktake-unentered.ts）。差分 0 のときだけ残す
+      ...(i.unentered === true && Number(i.actualQuantity) === Number(i.currentQuantity) ? { unentered: true as const } : {}),
     }));
     const key =
       Object.keys(groupItemsMap).find((k) => normalizeIdForMatch(k) === normalizeIdForMatch(gid)) ??
