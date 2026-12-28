@@ -15,7 +15,7 @@ import type { InventoryCountLike, InventoryCountEntryLike, InputLikeEvent } from
 import type { GraphQLUserError } from "../types/graphql-responses";
 import { adminPlanRedirect } from "../utils/plan-gate.server";
 import { COUNT_VERSION_CONFLICT_MESSAGE, precheckCountsVersion, saveCountAfterInventoryWrite } from "../utils/stocktake-save-after-inventory";
-import { isConfirmedGroup, itemsOf, planConfirmAll, removeGroups, savedMapOf, savedQuantity, setGroup as setSavedGroup } from "../utils/stocktake-saved-items";
+import { clearedSavedRow, isConfirmedGroup, itemsOf, planConfirmAll, removeGroups, savedMapOf, savedQuantity, setGroup as setSavedGroup } from "../utils/stocktake-saved-items";
 import { UNENTERED_MODE_FIELD, isUnenteredQuantity, itemsToWriteInventory, normalizeStocktakeItems, readUnenteredMode, resolveStoredUnentered, summarizeUnentered, type UnenteredMode } from "../utils/stocktake-unentered";
 import { StocktakeConfirmDialog } from "../components/stocktake-confirm-dialog";
 import { StatusBanner } from "../components/admin-ui";
@@ -5466,8 +5466,9 @@ export default function InventoryCountPage() {
     }
     return savedQuantity(savedMapOf(modalCount as { savedGroupItems?: unknown } | null), groupId, id);
   };
-  /** このグループで入力欄をはっきり空にした行がある（#203 見直し 4 回目 P3） */
-  const hasExplicitClear = (groupId: string): boolean => Object.values(modalEditedQuantities[groupId] ?? {}).some((v) => v == null);
+  /** このグループで、保存した数がある行の入力欄を空にした（#203 見直し 4・5 回目 P3。打ってから消しただけの行は数えない） */
+  const hasExplicitClear = (groupId: string): boolean =>
+    clearedSavedRow(savedMapOf(modalCount as { savedGroupItems?: unknown } | null), groupId, modalEditedQuantities[groupId]);
   /** このグループの保存した記録（#203 見直し P2-1） */
   const itemsOfSaved = (groupId: string): unknown[] => itemsOf(savedMapOf(modalCount as { savedGroupItems?: unknown } | null), groupId);
   const revalidator = useRevalidator();
