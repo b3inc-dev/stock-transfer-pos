@@ -27,6 +27,8 @@ export type PendingCompleteItemEntry = {
   variantId?: string;
   sku?: string;
   title?: string;
+  /** 未入力のまま「在庫を変えずに確定」した行（POS の確認の窓） */
+  unentered?: boolean;
 };
 export type PendingCompleteGroup = { groupId: string; items: PendingCompleteItemEntry[] };
 export type PendingCompleteBackup = {

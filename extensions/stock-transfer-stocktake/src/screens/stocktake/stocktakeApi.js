@@ -223,6 +223,7 @@ function mergeCountParts(parts) {
   if (!base.id && first?.countId) base.id = first.countId;
   const groupItems = {};
   const items = [];
+  const saved = {};
   for (const p of sorted) {
     if (p.groupItems && typeof p.groupItems === "object") {
       for (const [k, arr] of Object.entries(p.groupItems)) {
@@ -233,9 +234,19 @@ function mergeCountParts(parts) {
       }
     }
     if (Array.isArray(p.items)) items.push(...p.items);
+    // 保存した記録（未確定）も groupItems と同じ形でパートに分けて書く（#203 見直し P1-b）
+    if (p.savedGroupItems && typeof p.savedGroupItems === "object") {
+      for (const [k, arr] of Object.entries(p.savedGroupItems)) {
+        if (Array.isArray(arr)) {
+          if (!saved[k]) saved[k] = [];
+          saved[k].push(...arr);
+        }
+      }
+    }
   }
   base.groupItems = groupItems;
   base.items = items;
+  if (Object.keys(saved).length > 0) base.savedGroupItems = saved;
   return base;
 }
 
@@ -842,15 +853,20 @@ function splitCountIntoParts(count) {
   const c = count || {};
   const groupItems = c.groupItems && typeof c.groupItems === "object" ? c.groupItems : {};
   const items = Array.isArray(c.items) ? c.items : [];
+  const savedGroupItems = c.savedGroupItems && typeof c.savedGroupItems === "object" ? c.savedGroupItems : {};
   const countMeta = { ...c };
   delete countMeta.groupItems;
   delete countMeta.items;
+  delete countMeta.savedGroupItems;
 
   const entries = [];
   for (const [g, arr] of Object.entries(groupItems)) {
     if (Array.isArray(arr)) for (const item of arr) entries.push({ g, item });
   }
   for (const item of items) entries.push({ g: "_legacy", item });
+  for (const [g, arr] of Object.entries(savedGroupItems)) {
+    if (Array.isArray(arr)) for (const item of arr) entries.push({ g, item, saved: true });
+  }
 
   if (entries.length === 0) {
     return [{ _part: true, countId: c.id, partIndex: 0, totalParts: 1, countMeta, groupItems: {}, items: [] }];
@@ -858,10 +874,10 @@ function splitCountIntoParts(count) {
 
   const parts = [];
   let partIndex = 0;
-  let current = { groupItems: {}, items: [] };
+  let current = { groupItems: {}, items: [], savedGroupItems: {} };
 
   function flush() {
-    if (Object.keys(current.groupItems).length === 0 && current.items.length === 0) return;
+    if (Object.keys(current.groupItems).length === 0 && current.items.length === 0 && Object.keys(current.savedGroupItems).length === 0) return;
     parts.push({
       _part: true,
       countId: c.id,
@@ -870,9 +886,11 @@ function splitCountIntoParts(count) {
       countMeta: partIndex === 0 ? countMeta : undefined,
       groupItems: { ...current.groupItems },
       items: [...current.items],
+      // 保存した記録が無いパートは前と同じ形のまま（古い POS とも同じ）
+      ...(Object.keys(current.savedGroupItems).length > 0 ? { savedGroupItems: { ...current.savedGroupItems } } : {}),
     });
     partIndex++;
-    current = { groupItems: {}, items: [] };
+    current = { groupItems: {}, items: [], savedGroupItems: {} };
   }
 
   function partSize() {
@@ -884,25 +902,29 @@ function splitCountIntoParts(count) {
       countMeta: partIndex === 0 ? countMeta : undefined,
       groupItems: current.groupItems,
       items: current.items,
+      savedGroupItems: current.savedGroupItems,
     }).length;
   }
 
-  for (const { g, item } of entries) {
-    const addToGroup = g !== "_legacy";
-    if (addToGroup) {
-      if (!current.groupItems[g]) current.groupItems[g] = [];
-      current.groupItems[g].push(item);
-    } else {
-      current.items.push(item);
-    }
-    if (partSize() > INVENTORY_COUNTS_CHUNK_BYTES) {
-      if (addToGroup) current.groupItems[g].pop();
-      else current.items.pop();
-      flush();
-      if (addToGroup) {
+  for (const { g, item, saved } of entries) {
+    const bucket = saved ? current.savedGroupItems : g !== "_legacy" ? current.groupItems : null;
+    const add = () => {
+      if (saved) {
+        if (!current.savedGroupItems[g]) current.savedGroupItems[g] = [];
+        current.savedGroupItems[g].push(item);
+      } else if (g !== "_legacy") {
         if (!current.groupItems[g]) current.groupItems[g] = [];
         current.groupItems[g].push(item);
       } else current.items.push(item);
+    };
+    add();
+    if (partSize() > INVENTORY_COUNTS_CHUNK_BYTES) {
+      if (bucket) {
+        bucket[g].pop();
+        if (bucket[g].length === 0) delete bucket[g];
+      } else current.items.pop();
+      flush();
+      add();
     }
   }
   flush();

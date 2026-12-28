@@ -362,6 +362,8 @@ export interface InventoryCountEntryLike {
   title?: string;
   groupName?: string;
   isGroupCompleted?: boolean;
+  /** 未入力のまま「在庫を変えずに確定」した行（実数 = 在庫・差分 0。stocktake-unentered.ts） */
+  unentered?: boolean;
   [key: string]: unknown;
 }
 

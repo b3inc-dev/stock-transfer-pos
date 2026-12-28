@@ -25,6 +25,8 @@ export type PendingCompleteMergeItem = {
   variantId?: string;
   sku?: string;
   title?: string;
+  /** 未入力のまま「在庫を変えずに確定」した行 */
+  unentered?: boolean;
 };
 
 export type PendingCompleteMergeGroup = {
@@ -102,6 +104,8 @@ export function mergePendingCompleteIntoCounts(args: {
       currentQuantity: Number(i.currentQuantity),
       actualQuantity: Number(i.actualQuantity),
       delta: Number(i.actualQuantity) - Number(i.currentQuantity),
+      // 未入力のまま「在庫を変えずに確定」した行（POS の確認の窓。stocktake-unentered.ts）。差分 0 のときだけ残す
+      ...(i.unentered === true && Number(i.actualQuantity) === Number(i.currentQuantity) ? { unentered: true as const } : {}),
     }));
     const key =
       Object.keys(groupItemsMap).find((k) => normalizeIdForMatch(k) === normalizeIdForMatch(gid)) ??
@@ -136,6 +140,14 @@ export function mergePendingCompleteIntoCounts(args: {
       status,
       completedAt,
     };
+    // POS で確定したグループの、管理画面で「保存」した記録は消す（確定した記録が正。#203 見直し P1-b）
+    const savedBefore = (c as { savedGroupItems?: unknown }).savedGroupItems;
+    if (savedBefore && typeof savedBefore === "object") {
+      const done = new Set(completedGroupIds.map((g) => normalizeIdForMatch(g)));
+      (next as { savedGroupItems?: unknown }).savedGroupItems = Object.fromEntries(
+        Object.entries(savedBefore as Record<string, unknown[]>).filter(([k]) => !done.has(normalizeIdForMatch(k)))
+      );
+    }
     if (!hadProductGroupIds && groupIdsForCheck.length > 0) {
       next.productGroupIds = groupIdsForCheck;
     }
