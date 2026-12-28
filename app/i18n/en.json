@@ -20,5 +20,18 @@
   "reservationNav.settings": "Settings",
   "reservationNav.customers": "Customer data",
   "reservationNav.history": "History",
-  "reservationNav.label": "Reservations menu"
+  "reservationNav.label": "Reservations menu",
+  "historyDetail.headingOutbound": "Outbound transfer details",
+  "historyDetail.headingInbound": "Inbound transfer details",
+  "historyDetail.back": "Back to transfers",
+  "historyDetail.info": "Transfer information",
+  "historyDetail.origin": "From: {{name}}",
+  "historyDetail.destination": "To: {{name}}",
+  "historyDetail.date": "Date: {{date}}",
+  "historyDetail.items": "Items",
+  "historyDetail.noItems": "No items",
+  "historyDetail.noTitle": "(No product name)",
+  "historyDetail.barcode": "Barcode: {{barcode}}",
+  "historyDetail.options": "Options: {{options}}",
+  "historyDetail.quantity": "Quantity: {{quantity}}"
 }
