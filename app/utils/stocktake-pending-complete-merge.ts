@@ -140,6 +140,14 @@ export function mergePendingCompleteIntoCounts(args: {
       status,
       completedAt,
     };
+    // POS で確定したグループの、管理画面で「保存」した記録は消す（確定した記録が正。#203 見直し P1-b）
+    const savedBefore = (c as { savedGroupItems?: unknown }).savedGroupItems;
+    if (savedBefore && typeof savedBefore === "object") {
+      const done = new Set(completedGroupIds.map((g) => normalizeIdForMatch(g)));
+      (next as { savedGroupItems?: unknown }).savedGroupItems = Object.fromEntries(
+        Object.entries(savedBefore as Record<string, unknown[]>).filter(([k]) => !done.has(normalizeIdForMatch(k)))
+      );
+    }
     if (!hadProductGroupIds && groupIdsForCheck.length > 0) {
       next.productGroupIds = groupIdsForCheck;
     }

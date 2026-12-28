@@ -103,7 +103,7 @@ describe("app.inventory-count.tsx", () => {
   });
   it("確定・取り消しの失敗は alert でなくお知らせ枠", () => {
     const i = src.indexOf("// ✅ 履歴モーダルでの確定・リセット・キャンセル・数量保存成功時に一覧を再取得");
-    const effect = src.slice(i, src.indexOf("}, [historyActionFetcher.data, revalidator]);", i));
+    const effect = src.slice(i, src.indexOf("}, [historyActionFetcher.data]);", i));
     assert.ok(!effect.includes("alert("));
     assert.match(effect, /setHistoryActionError\(/);
     assert.match(src, /historyActionErrorKind === "conflict"/);
@@ -161,11 +161,12 @@ describe("見直し P1（12/27）：「保存」のあとの一括確定で未�
     assert.match(before, /enteredActualForIncomplete\(groupId, it\) != null\)\) continue;/);
     assert.ok(!/\?\? it\?\.actualQuantity \?\? 0\)/.test(before));
   });
-  it("一括確定は記録のあるグループの null の行も mode で決め、窓でも数える", () => {
+  it("一括確定は保存した記録の null の行も mode で決める（確定済みのグループは書き直さない・#203 見直し P1-b）", () => {
     const b = block("confirm_stocktake_all");
-    assert.match(b, /resolveStoredUnentered\(existing as Array/);
-    assert.ok(b.indexOf("resolveStoredUnentered") < b.indexOf("adjustInventoryQuantitiesServer("), "在庫を書く前に決める");
-    assert.match(src, /\.filter\(\(it\) => it && !it\.isExtra && it\.actualQuantity == null\)/);
+    assert.match(b, /resolveSaved: \(list\) => resolveStoredUnentered\(list, unenteredMode\)/);
+    assert.ok(b.indexOf("planConfirmAll(") < b.indexOf("adjustInventoryQuantitiesServer("), "在庫を書く前に決める");
+    // 確定済みのグループの記録（前の「保存」の 0 を含む）は、窓でも数えない
+    assert.ok(!/\.filter\(\(it\) => it && !it\.isExtra && it\.actualQuantity == null\)/.test(src));
   });
   it("取り消しは null（保存だけの未入力）の行を戻さない", () => {
     for (const a of ["reset_stocktake_group", "reset_stocktake_all"]) {

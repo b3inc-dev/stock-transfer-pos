@@ -51,7 +51,7 @@ test("重なった行をまとめても「触った」は残る", () => {
 test("InventoryCountList.jsx: 窓で選んだ扱いで確定し、触った行に counted を付ける", () => {
   const src = readFileSync(new URL("../extensions/stock-transfer-stocktake/src/screens/stocktake/InventoryCountList.jsx", import.meta.url), "utf8");
   assert.match(src, /const handleComplete = useCallback\(async \(unenteredMode = "keep"\) =>/);
-  assert.match(src, /const confirmLines = applyUnenteredModeToLines\(lines, unenteredMode\);/);
+  assert.match(src, /const confirmLines = applyUnenteredModeToLines\(lines, unenteredMode, \{ scopeByGroup: !!isMultipleMode \}\);/);
   const body = src.slice(src.indexOf("const confirmLines = applyUnenteredModeToLines"), src.indexOf("}, [\n", src.indexOf("const confirmLines = applyUnenteredModeToLines")));
   assert.ok(!/buildUpdatedCountFromLocalState\(count, lines,/.test(body), "確定は選んだ扱いで決めた行で組み立てる");
   assert.ok(!/buildAdjustEntries\(lines\)/.test(body));

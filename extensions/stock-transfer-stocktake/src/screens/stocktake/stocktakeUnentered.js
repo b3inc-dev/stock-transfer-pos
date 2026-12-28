@@ -23,30 +23,31 @@ export function isLineUnentered(l) {
  * 同じ商品の行が 2 つ以上あり、どれかを触っていれば、その商品は未入力ではない（見直し P2 12/27）。
  * 確定のときに重なった行は 1 つにまとめられるので、触っていない方を在庫の数に変えると、入れた数が消える。
  */
-function countedKeySet(lines) {
+function countedKeySet(lines, scopeByGroup) {
   const set = new Set();
   for (const l of lines) {
     if (l && l.counted) {
-      const k = lineIdentityKey(l);
+      const k = lineIdentityKey(l, { scopeByGroup });
       if (k) set.add(k);
     }
   }
   return set;
 }
 
-function unenteredFilter(lines) {
-  const counted = countedKeySet(lines);
+// scopeByGroup: まとめて表示では、別のグループの同じ商品は別の行（A で触っても B は未入力のまま。#203 見直し P2-a）
+function unenteredFilter(lines, scopeByGroup = false) {
+  const counted = countedKeySet(lines, scopeByGroup);
   return (l) => {
     if (!isLineUnentered(l)) return false;
-    const k = lineIdentityKey(l);
+    const k = lineIdentityKey(l, { scopeByGroup });
     return !(k && counted.has(k));
   };
 }
 
 /** 未入力の行の数と、窓に見せる数件 */
-export function summarizeUnenteredLines(lines, previewLimit = 3) {
+export function summarizeUnenteredLines(lines, previewLimit = 3, { scopeByGroup = false } = {}) {
   const src = Array.isArray(lines) ? lines : [];
-  const list = src.filter(unenteredFilter(src));
+  const list = src.filter(unenteredFilter(src, scopeByGroup));
   return { count: list.length, preview: list.slice(0, previewLimit) };
 }
 
@@ -57,11 +58,12 @@ export function summarizeUnenteredLines(lines, previewLimit = 3) {
  * 同じ商品で触った行があるときは、触っていない行はそのまま（まとめるときに触った行の数が使われる）。
  * @param {any[]} lines
  * @param {"keep" | "zero"} mode
+ * @param {{ scopeByGroup?: boolean }} [opts] まとめて表示のときは true（グループごとに見る）
  */
-export function applyUnenteredModeToLines(lines, mode) {
+export function applyUnenteredModeToLines(lines, mode, { scopeByGroup = false } = {}) {
   const src = Array.isArray(lines) ? lines : [];
   if (mode === "zero") return src.map((l) => (l && l.unentered ? { ...l, unentered: undefined } : l));
-  const isUnentered = unenteredFilter(src);
+  const isUnentered = unenteredFilter(src, scopeByGroup);
   return src.map((l) => {
     if (!isUnentered(l)) return l;
     const cur = Number(l.currentQuantity ?? 0);

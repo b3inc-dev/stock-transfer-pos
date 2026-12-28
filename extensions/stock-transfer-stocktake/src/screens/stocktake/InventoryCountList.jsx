@@ -2009,11 +2009,11 @@ export function InventoryCountList({
 
   // 確定の前の窓：実数が未入力の行の扱い（T さんの決定 #79 12/26 18:13。stocktakeUnentered.js）
   const [unenteredMode, setUnenteredMode] = useState("keep");
-  const unenteredSummary = useMemo(() => summarizeUnenteredLines(lines), [lines]);
+  const unenteredSummary = useMemo(() => summarizeUnenteredLines(lines, 3, { scopeByGroup: !!isMultipleMode }), [lines, isMultipleMode]);
   /** 窓に出す調整対象（選んだ扱いで決めたあとの行） */
   const itemsToAdjustForConfirm = useMemo(
-    () => applyUnenteredModeToLines(lines, unenteredMode).filter(lineHasQuantityDelta),
-    [lines, unenteredMode]
+    () => applyUnenteredModeToLines(lines, unenteredMode, { scopeByGroup: !!isMultipleMode }).filter(lineHasQuantityDelta),
+    [lines, unenteredMode, isMultipleMode]
   );
 
   const buildGroupItemsEntry = useCallback(() => {
@@ -2132,7 +2132,7 @@ export function InventoryCountList({
     }
 
     // 未入力の行は確定の前の窓で選んだ扱いで決める（keep: 在庫を変えない・記録は実数 = 在庫／zero: 0。stocktakeUnentered.js）
-    const confirmLines = applyUnenteredModeToLines(lines, unenteredMode);
+    const confirmLines = applyUnenteredModeToLines(lines, unenteredMode, { scopeByGroup: !!isMultipleMode });
 
     // ✅ まとめて表示モード
     if (isMultipleMode) {
