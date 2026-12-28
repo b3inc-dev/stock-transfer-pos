@@ -20,5 +20,18 @@
   "reservationNav.settings": "設定",
   "reservationNav.customers": "顧客データ",
   "reservationNav.history": "履歴",
-  "reservationNav.label": "取置のメニュー"
+  "reservationNav.label": "取置のメニュー",
+  "historyDetail.headingOutbound": "出庫履歴詳細",
+  "historyDetail.headingInbound": "入庫履歴詳細",
+  "historyDetail.back": "入出庫へ戻る",
+  "historyDetail.info": "履歴情報",
+  "historyDetail.origin": "出庫元: {{name}}",
+  "historyDetail.destination": "入庫先: {{name}}",
+  "historyDetail.date": "日付: {{date}}",
+  "historyDetail.items": "商品明細",
+  "historyDetail.noItems": "商品明細がありません",
+  "historyDetail.noTitle": "(商品名なし)",
+  "historyDetail.barcode": "JAN: {{barcode}}",
+  "historyDetail.options": "オプション: {{options}}",
+  "historyDetail.quantity": "数量: {{quantity}}"
 }
