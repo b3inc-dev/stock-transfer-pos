@@ -42,6 +42,23 @@ export function setGroup(map: GroupItemsMap, groupId: string, items: unknown[]):
   return next;
 }
 
+/**
+ * 「保存」で送られた行だけを、前に保存した記録に重ねる（#207 見直し P3・とりまとめ側の判断＝黙って消さない）。
+ * - 送られた行は送られた値に置きかえる（null は「空にした」= 未入力）。
+ * - 送られなかった行（今の商品リストに無い行など）は前の記録のまま残す。
+ * - 重ねた結果に数の入った行が 1 つも無ければ、空の配列を返す（呼ぶ側がそのグループの保存した記録を消す）。
+ */
+export function mergeSavedRows<T extends { inventoryItemId?: unknown; actualQuantity?: unknown }>(previous: unknown[], sent: T[]): Array<T | SavedItem> {
+  const sentIds = new Set(sent.map((r) => String(r?.inventoryItemId ?? "").trim()));
+  const kept = (previous as SavedItem[]).filter((r) => r && !sentIds.has(String(r.inventoryItemId ?? "").trim()));
+  const merged: Array<T | SavedItem> = [...kept, ...sent];
+  const hasNumber = merged.some((r) => {
+    const v = (r as { actualQuantity?: unknown })?.actualQuantity;
+    return v != null && v !== "" && Number.isFinite(Number(v));
+  });
+  return hasNumber ? merged : [];
+}
+
 /** グループの保存した記録を消す（確定・リセットのあと） */
 export function removeGroups(map: GroupItemsMap, groupIds: string[]): GroupItemsMap {
   const next = { ...map };

@@ -7,6 +7,7 @@ import {
   clearedSavedRow,
   isConfirmedGroup,
   itemsOf,
+  mergeSavedRows,
   planConfirmAll,
   removeGroups,
   savedMapOf,
@@ -62,6 +63,29 @@ describe("保存した数がある行を空にしたか（clearedSavedRow・#203
   });
 });
 
+describe("送られた行だけを保存に重ねる（mergeSavedRows・#207 見直し P3）", () => {
+  const prev = [
+    { inventoryItemId: "A", actualQuantity: 4 },
+    { inventoryItemId: "B", actualQuantity: 7 }, // 今の商品リストに無い行
+  ];
+  it("行 A を空にしても、送られていない行 B の保存は残る", () => {
+    const out = mergeSavedRows(prev, [{ inventoryItemId: "A", actualQuantity: null }]);
+    assert.deepEqual(out.map((r) => [r.inventoryItemId, r.actualQuantity]), [["B", 7], ["A", null]]);
+  });
+  it("送られた行は新しい値に置きかえ、新しい行は足す", () => {
+    const out = mergeSavedRows(prev, [{ inventoryItemId: "A", actualQuantity: 2 }, { inventoryItemId: "C", actualQuantity: 0 }]);
+    assert.deepEqual(out.map((r) => [r.inventoryItemId, r.actualQuantity]), [["B", 7], ["A", 2], ["C", 0]], "0 は数として残す");
+  });
+  it("数の入った行が 1 つも残らなければ空（グループの保存を消す）", () => {
+    assert.deepEqual(mergeSavedRows([{ inventoryItemId: "A", actualQuantity: 4 }], [{ inventoryItemId: "A", actualQuantity: null }]), []);
+    assert.deepEqual(mergeSavedRows([], [{ inventoryItemId: "A", actualQuantity: null }]), []);
+  });
+  it("前の記録を変えない", () => {
+    mergeSavedRows(prev, [{ inventoryItemId: "A", actualQuantity: null }]);
+    assert.equal(prev[0].actualQuantity, 4);
+  });
+});
+
 describe("一括確定で書くグループ（planConfirmAll）", () => {
   const resolveSaved = (list) => resolveStoredUnentered(list, "keep");
   it("確定済みのグループは書き直さない（前の保存で 0 が入った記録も）・キャンセルしたグループも書かない", () => {
@@ -95,7 +119,7 @@ describe("一括確定で書くグループ（planConfirmAll）", () => {
 describe("管理画面の action（app.inventory-count.tsx）", () => {
   it("保存は、まだ確定していないグループを savedGroupItems に書く（groupItems には書かない）", () => {
     const b = block("update_stocktake_quantity");
-    assert.match(b, /if \(!isConfirmedGroup\(groupItemsMap as Record<string, unknown\[\]>, gId\)\) \{[\s\S]{0,400}savedMap = setSavedGroup\(/);
+    assert.match(b, /if \(!isConfirmedGroup\(groupItemsMap as Record<string, unknown\[\]>, gId\)\) \{[\s\S]{0,900}setSavedGroup\(savedMap, gId, mergedRows\)/);
     assert.match(b, /\{ \.\.\.c, groupItems: groupItemsMap, savedGroupItems: savedMap \}/);
     assert.match(b, /return \{ ok: true, savedCountId: String\(count\.id\), groupItems: groupItemsMap, savedGroupItems: savedMap \};/);
   });
@@ -135,11 +159,11 @@ describe("管理画面の窓（保存した数の表示と送り方）", () => {
     assert.match(src, /savedGroupItems: d\.savedGroupItems \}/);
   });
   it("見直し P2-1: 保存した記録があるグループは全部を空にしても送り、サーバーは保存した記録を消す", () => {
-    assert.match(src, /enteredActualForIncomplete\(groupId, it\) != null\) && !\(itemsOfSaved\(groupId\)\.length > 0 && hasExplicitClear\(groupId\)\)\) continue;/);
+    assert.match(src, /enteredActualForIncomplete\(groupId, it\) != null\) && !hasExplicitClear\(groupId\)\) continue;/);
     // 触っていないだけでは送らない（保存した記録の商品が今のリストと合わなくても消さない・4 回目 P3）
     assert.match(src, /clearedSavedRow\(savedMapOf\(modalCount as \{ savedGroupItems\?: unknown \} \| null\), groupId, modalEditedQuantities\[groupId\]\)/);
     const b = block("update_stocktake_quantity");
-    assert.match(b, /if \(items\.every\(\(i\) => isUnenteredQuantity\(i\.actualQuantity\)\)\) \{\s*savedMap = removeGroups\(savedMap, \[gId\]\);\s*return;/);
+    assert.match(b, /const mergedRows = mergeSavedRows\(itemsOf\(savedMap, gId\), sentRows\);\s*savedMap = mergedRows\.length > 0 \? setSavedGroup\(savedMap, gId, mergedRows\) : removeGroups\(savedMap, \[gId\]\);/);
   });
   it("見直し 4 回目 P3: 保存にも版を送る", () => {
     const i = src.indexOf('fd.set("action", "update_stocktake_quantity");');
