@@ -158,7 +158,7 @@ describe("見直し P1（12/27）：「保存」のあとの一括確定で未�
     const i = src.indexOf('fd.set("action", "update_stocktake_quantity");');
     const before = src.slice(src.lastIndexOf("onClick={() => {", i), i);
     assert.match(before, /: enteredActualForIncomplete\(groupId, it\)/);
-    assert.match(before, /enteredActualForIncomplete\(groupId, it\) != null\) && !\(itemsOfSaved\(groupId\)\.length > 0 && hasExplicitClear\(groupId\)\)\) continue;/);
+    assert.match(before, /enteredActualForIncomplete\(groupId, it\) != null\) && !hasExplicitClear\(groupId\)\) continue;/);
     assert.ok(!/\?\? it\?\.actualQuantity \?\? 0\)/.test(before));
   });
   it("一括確定は保存した記録の null の行も mode で決める（確定済みのグループは書き直さない・#203 見直し P1-b）", () => {

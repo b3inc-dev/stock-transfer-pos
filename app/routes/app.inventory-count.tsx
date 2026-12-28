@@ -15,7 +15,7 @@ import type { InventoryCountLike, InventoryCountEntryLike, InputLikeEvent } from
 import type { GraphQLUserError } from "../types/graphql-responses";
 import { adminPlanRedirect } from "../utils/plan-gate.server";
 import { COUNT_VERSION_CONFLICT_MESSAGE, precheckCountsVersion, saveCountAfterInventoryWrite } from "../utils/stocktake-save-after-inventory";
-import { clearedSavedRow, isConfirmedGroup, itemsOf, planConfirmAll, removeGroups, savedMapOf, savedQuantity, setGroup as setSavedGroup } from "../utils/stocktake-saved-items";
+import { clearedSavedRow, isConfirmedGroup, itemsOf, mergeSavedRows, planConfirmAll, removeGroups, savedMapOf, savedQuantity, setGroup as setSavedGroup } from "../utils/stocktake-saved-items";
 import { UNENTERED_MODE_FIELD, isUnenteredQuantity, itemsToWriteInventory, normalizeStocktakeItems, readUnenteredMode, resolveStoredUnentered, summarizeUnentered, type UnenteredMode } from "../utils/stocktake-unentered";
 import { StocktakeConfirmDialog } from "../components/stocktake-confirm-dialog";
 import { StatusBanner } from "../components/admin-ui";
@@ -4686,21 +4686,16 @@ async function handleInventoryCountAction({ request }: ActionFunctionArgs, meta:
     let savedMap = savedMapOf(count as { savedGroupItems?: unknown });
     const applyGroup = (gId: string, items: Array<{ inventoryItemId: string; actualQuantity: number | null; currentQuantity?: number; variantId?: string; sku?: string; title?: string }>) => {
       if (!isConfirmedGroup(groupItemsMap as Record<string, unknown[]>, gId)) {
-        // 全部が未入力（入力欄を全部空にした）なら、保存した記録を消す（古い数が一括確定で在庫に書かれないように・#203 見直し P2-1）
-        if (items.every((i) => isUnenteredQuantity(i.actualQuantity))) {
-          savedMap = removeGroups(savedMap, [gId]);
-          return;
-        }
-        savedMap = setSavedGroup(
-          savedMap,
-          gId,
-          items.map((i) => {
-            const current = Number(i.currentQuantity ?? 0);
-            if (isUnenteredQuantity(i.actualQuantity)) return { ...i, currentQuantity: current, actualQuantity: null, delta: null };
-            const actual = Number(i.actualQuantity);
-            return { ...i, currentQuantity: current, actualQuantity: actual, delta: actual - current };
-          })
-        );
+        // 送られた行だけを前の保存に重ね、送られなかった行（今のリストに無い行など）は残す。
+        // 数の入った行が 1 つも残らなければ、そのグループの保存した記録を消す（#203 見直し P2-1・#207 見直し P3）
+        const sentRows = items.map((i) => {
+          const current = Number(i.currentQuantity ?? 0);
+          if (isUnenteredQuantity(i.actualQuantity)) return { ...i, currentQuantity: current, actualQuantity: null, delta: null };
+          const actual = Number(i.actualQuantity);
+          return { ...i, currentQuantity: current, actualQuantity: actual, delta: actual - current };
+        });
+        const mergedRows = mergeSavedRows(itemsOf(savedMap, gId), sentRows);
+        savedMap = mergedRows.length > 0 ? setSavedGroup(savedMap, gId, mergedRows) : removeGroups(savedMap, [gId]);
         return;
       }
       const existingGroup = getGroupItemsByKey(groupItemsMap as Record<string, unknown[]>, gId);
@@ -9843,11 +9838,10 @@ export default function InventoryCountPage() {
                             const existing = getGroupItemsByKey(groupItemsMap as Record<string, unknown[]>, groupId);
                             const items = existing.length > 0 ? existing : getIncompleteProductsForGroup(groupId);
                             if (items.length === 0) continue;
-                            // 未完了のグループは入力した行だけ数にし、未入力は null のまま保存する（0 にしない。見直し P1 12/27）。
-                            // 1 行も入れていない未完了のグループは保存しない（記録だけ完了に見えるのを防ぐ）
-                            // ただし前に保存した記録があるグループで、入力欄をはっきり空にした行があるときは送る（サーバーが保存した記録を消す・#203 見直し P2-1）。
-                            // 触っていないだけ（保存した記録の商品が今のリストと合わないときを含む）では送らず、保存した記録を消さない（#203 見直し 4 回目 P3）
-                            if (existing.length === 0 && !items.some((it: InventoryCountEntryLike) => enteredActualForIncomplete(groupId, it) != null) && !(itemsOfSaved(groupId).length > 0 && hasExplicitClear(groupId))) continue;
+                            // 未完了のグループは入力した行だけ数にし、未入力は null のまま保存する（0 にしない）。
+                            // 数が 1 つも無いグループは送らない。ただし保存した数がある行の入力欄を空にしたときは送り、
+                            // サーバーはその行だけを未入力にする（ほかの保存した行は残す・#207 見直し P3）
+                            if (existing.length === 0 && !items.some((it: InventoryCountEntryLike) => enteredActualForIncomplete(groupId, it) != null) && !hasExplicitClear(groupId)) continue;
                             groups[groupId] = items.map((it: InventoryCountEntryLike) => ({
                               inventoryItemId: it.inventoryItemId,
                               actualQuantity:
