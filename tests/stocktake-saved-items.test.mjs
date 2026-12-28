@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { readFileSync } from "node:fs";
 import {
+  clearedSavedRow,
   isConfirmedGroup,
   itemsOf,
   planConfirmAll,
@@ -41,6 +42,23 @@ describe("保存した記録（savedGroupItems）の小さな道具", () => {
     assert.equal(savedQuantity(saved, "B", "1"), null);
     assert.deepEqual(savedMapOf(null), {});
     assert.deepEqual(savedMapOf({ savedGroupItems: [] }), {});
+  });
+});
+
+describe("保存した数がある行を空にしたか（clearedSavedRow・#203 見直し 5 回目 P3）", () => {
+  const saved = { "gid://shopify/Collection/10": [{ inventoryItemId: "1", actualQuantity: 4 }, { inventoryItemId: "2", actualQuantity: null }] };
+  it("保存した数がある行を空にした → true", () => {
+    assert.equal(clearedSavedRow(saved, "10", { 1: null }), true);
+  });
+  it("打ってから消しただけの行（保存した数が無い・保存の行も無い）→ false", () => {
+    assert.equal(clearedSavedRow(saved, "10", { 2: null }), false, "保存した記録が未入力の行");
+    assert.equal(clearedSavedRow(saved, "10", { 99: null }), false, "保存した記録に無い行（今のリストと合わないとき）");
+  });
+  it("数を入れた行・触っていない → false", () => {
+    assert.equal(clearedSavedRow(saved, "10", { 1: 3 }), false);
+    assert.equal(clearedSavedRow(saved, "10", {}), false);
+    assert.equal(clearedSavedRow(saved, "10", undefined), false);
+    assert.equal(clearedSavedRow({}, "10", { 1: null }), false, "保存した記録が無いグループ");
   });
 });
 
@@ -119,7 +137,7 @@ describe("管理画面の窓（保存した数の表示と送り方）", () => {
   it("見直し P2-1: 保存した記録があるグループは全部を空にしても送り、サーバーは保存した記録を消す", () => {
     assert.match(src, /enteredActualForIncomplete\(groupId, it\) != null\) && !\(itemsOfSaved\(groupId\)\.length > 0 && hasExplicitClear\(groupId\)\)\) continue;/);
     // 触っていないだけでは送らない（保存した記録の商品が今のリストと合わなくても消さない・4 回目 P3）
-    assert.match(src, /const hasExplicitClear = \(groupId: string\): boolean => Object\.values\(modalEditedQuantities\[groupId\] \?\? \{\}\)\.some\(\(v\) => v == null\);/);
+    assert.match(src, /clearedSavedRow\(savedMapOf\(modalCount as \{ savedGroupItems\?: unknown \} \| null\), groupId, modalEditedQuantities\[groupId\]\)/);
     const b = block("update_stocktake_quantity");
     assert.match(b, /if \(items\.every\(\(i\) => isUnenteredQuantity\(i\.actualQuantity\)\)\) \{\s*savedMap = removeGroups\(savedMap, \[gId\]\);\s*return;/);
   });

@@ -68,6 +68,16 @@ export function savedQuantity(saved: GroupItemsMap, groupId: string, inventoryIt
 }
 
 /**
+ * 保存した数がある行を、入力欄で空にしたか（#203 見直し 5 回目 P3）。
+ * 打ってから消しただけの行（保存した数が無い行）は数えない。true のときだけ、全部が未入力でも「保存」で送り、
+ * サーバーがそのグループの保存した記録を消す。
+ */
+export function clearedSavedRow(saved: GroupItemsMap, groupId: string, edited: Record<string, number | null> | undefined): boolean {
+  if (!edited) return false;
+  return Object.entries(edited).some(([itemId, v]) => v == null && savedQuantity(saved, groupId, itemId) != null);
+}
+
+/**
  * 一括確定で在庫に書くグループと明細を決める。
  * - 確定済みのグループ（groupItems にある）は書き直さない（T さんの決定）。
  * - キャンセルしたグループは書かない。
