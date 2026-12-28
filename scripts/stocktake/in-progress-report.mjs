@@ -15,14 +15,17 @@ export function isInProgressCount(c) {
 
 /**
  * 1 件の棚卸の groupItems（確定の記録）を、在庫の履歴（inventory_count・sourceId＝棚卸 ID）と比べて分ける。
- * - written: 差のある行がすべて履歴にある（確定で在庫に書いた）
+ * 差のある行ごとに、この棚卸の履歴のいちばん新しい行の quantityAfter を見る:
+ *   記録の実数と同じ → 確定で在庫に書いた / 帳簿の数（currentQuantity）と同じ → 取り消しで帳簿に戻した / 履歴なし
+ * - written: 差のある行がすべて「確定で書いた」
+ * - reverted: 差のある行がすべて「取り消しで戻した」のに記録が残っている（取り消したグループが記録に戻る前からの不具合 #203 見直し P2-2）
  * - saveOnly: 差のある行が 1 つも履歴に無い（前の「保存」で入った記録の疑い。在庫には書かれていない）
- * - partial: 一部だけ履歴にある（途中で失敗した確定か、履歴の記録の失敗。1 件ずつ見る）
+ * - partial: 上のどれでもない（混ざっている・quantityAfter が読めない。1 件ずつ見る）
  * - noDiff: 差のある行が無い（確定しても在庫は動かないので、どちらでも結果は同じ）
  * @param {object} count 棚卸 1 件（パートを結合したもの）
- * @param {Set<string>} loggedItemIds この棚卸の履歴にある inventoryItemId（末尾の数字）
+ * @param {Map<string, {quantityAfter: number|null}>} latestByItem この棚卸の履歴の、商品ごとのいちばん新しい行（キーは inventoryItemId の末尾）
  */
-export function classifyCount(count, loggedItemIds) {
+export function classifyCount(count, latestByItem) {
   const groupItems = count?.groupItems && typeof count.groupItems === "object" ? count.groupItems : {};
   const saved = count?.savedGroupItems && typeof count.savedGroupItems === "object" ? count.savedGroupItems : {};
   const cancelled = new Set((Array.isArray(count?.cancelledGroupIds) ? count.cancelledGroupIds : []).map(lastId));
@@ -39,10 +42,22 @@ export function classifyCount(count, loggedItemIds) {
       continue;
     }
     const diff = rows.filter((r) => r && !r.isExtra && isNum(r.actualQuantity) && isNum(r.currentQuantity) && Number(r.actualQuantity) !== Number(r.currentQuantity));
-    const logged = diff.filter((r) => loggedItemIds.has(lastId(r.inventoryItemId)));
+    let written = 0, reverted = 0, logged = 0;
+    for (const r of diff) {
+      const last = latestByItem.get(lastId(r.inventoryItemId));
+      if (!last) continue;
+      logged++;
+      if (isNum(last.quantityAfter) && Number(last.quantityAfter) === Number(r.actualQuantity)) written++;
+      else if (isNum(last.quantityAfter) && Number(last.quantityAfter) === Number(r.currentQuantity)) reverted++;
+    }
     const zeroRows = rows.filter((r) => r && isNum(r.actualQuantity) && Number(r.actualQuantity) === 0 && Number(r.currentQuantity) > 0).length;
-    const state = diff.length === 0 ? "noDiff" : logged.length === diff.length ? "written" : logged.length === 0 ? "saveOnly" : "partial";
-    groups.push({ ...base, state, rows: rows.length, diffRows: diff.length, loggedDiffRows: logged.length, zeroRows });
+    const state =
+      diff.length === 0 ? "noDiff"
+      : logged === 0 ? "saveOnly"
+      : written === diff.length ? "written"
+      : reverted === diff.length ? "reverted"
+      : "partial";
+    groups.push({ ...base, state, rows: rows.length, diffRows: diff.length, loggedDiffRows: logged, revertedRows: reverted, zeroRows });
   }
   return {
     countId: count?.id,
@@ -50,20 +65,25 @@ export function classifyCount(count, loggedItemIds) {
     status: count?.status ?? "",
     locationId: count?.locationId ?? "",
     createdAt: count?.createdAt ?? "",
-    needsLook: groups.some((x) => !x.cancelled && (x.state === "saveOnly" || x.state === "partial")),
+    needsLook: groups.some((x) => !x.cancelled && (x.state === "saveOnly" || x.state === "partial" || x.state === "reverted")),
     groups,
   };
 }
 
 /** 棚卸の一覧（メタフィールドの chunk を結合したもの）と履歴の行から、途中の棚卸の表を作る */
 export function buildReport(counts, logRows) {
+  // 棚卸ごと・商品ごとに、いちばん新しい履歴の行（timestamp → 無ければ並びの後ろ）
   const byCount = new Map();
-  for (const r of logRows || []) {
+  (logRows || []).forEach((r, i) => {
     const k = lastId(r.sourceId);
-    if (!byCount.has(k)) byCount.set(k, new Set());
-    byCount.get(k).add(lastId(r.inventoryItemId));
-  }
-  return (counts || []).filter(isInProgressCount).map((c) => classifyCount(c, byCount.get(lastId(c.id)) ?? new Set()));
+    if (!byCount.has(k)) byCount.set(k, new Map());
+    const m = byCount.get(k);
+    const item = lastId(r.inventoryItemId);
+    const t = r.timestamp ? new Date(r.timestamp).getTime() : i;
+    const prev = m.get(item);
+    if (!prev || t >= prev.t) m.set(item, { t, quantityAfter: r.quantityAfter ?? null });
+  });
+  return (counts || []).filter(isInProgressCount).map((c) => classifyCount(c, byCount.get(lastId(c.id)) ?? new Map()));
 }
 
 /** パート形式（_part）の chunk を棚卸 1 件ずつに結合する（管理画面の mergeCountParts と同じ。読むだけ） */

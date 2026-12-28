@@ -77,7 +77,7 @@ describe("一括確定で書くグループ（planConfirmAll）", () => {
 describe("管理画面の action（app.inventory-count.tsx）", () => {
   it("保存は、まだ確定していないグループを savedGroupItems に書く（groupItems には書かない）", () => {
     const b = block("update_stocktake_quantity");
-    assert.match(b, /if \(!isConfirmedGroup\(groupItemsMap as Record<string, unknown\[\]>, gId\)\) \{\s*savedMap = setSavedGroup\(/);
+    assert.match(b, /if \(!isConfirmedGroup\(groupItemsMap as Record<string, unknown\[\]>, gId\)\) \{[\s\S]{0,400}savedMap = setSavedGroup\(/);
     assert.match(b, /\{ \.\.\.c, groupItems: groupItemsMap, savedGroupItems: savedMap \}/);
     assert.match(b, /return \{ ok: true, savedCountId: String\(count\.id\), groupItems: groupItemsMap, savedGroupItems: savedMap \};/);
   });
@@ -115,6 +115,23 @@ describe("管理画面の窓（保存した数の表示と送り方）", () => {
   });
   it("保存の答えで、窓の棚卸に 2 つの記録をすぐ入れる", () => {
     assert.match(src, /savedGroupItems: d\.savedGroupItems \}/);
+  });
+  it("見直し P2-1: 保存した記録があるグループは全部を空にしても送り、サーバーは保存した記録を消す", () => {
+    assert.match(src, /enteredActualForIncomplete\(groupId, it\) != null\) && itemsOfSaved\(groupId\)\.length === 0\) continue;/);
+    const b = block("update_stocktake_quantity");
+    assert.match(b, /if \(items\.every\(\(i\) => isUnenteredQuantity\(i\.actualQuantity\)\)\) \{\s*savedMap = removeGroups\(savedMap, \[gId\]\);\s*return;/);
+  });
+  it("見直し P3: このグループを確定は、確定済み・キャンセル済み・終わった棚卸では在庫を書かない", () => {
+    const b = block("confirm_stocktake_group");
+    const guard = b.indexOf("このグループはもう確定されています");
+    assert.ok(guard > 0 && guard < b.indexOf("adjustInventoryQuantitiesServer("));
+    assert.ok(b.indexOf("このグループはキャンセルされています") < b.indexOf("adjustInventoryQuantitiesServer("));
+    assert.ok(b.indexOf("この棚卸は終わっています") < b.indexOf("adjustInventoryQuantitiesServer("));
+  });
+  it("見直し P3: 一括キャンセルは、保存した数が在庫に書かれないことを窓で知らせる（保存が無いときの文は前のまま）", () => {
+    assert.match(src, /保存した数があるグループが \$\{savedGroupCount\} 件あります。キャンセルすると、保存した数は在庫に書かれません。/);
+    assert.match(src, /if \(!confirm\(msg \+ savedNote\)\) return;/);
+    assert.match(src, /"棚卸全体をキャンセルしますか？在庫は変更されません。"/);
   });
   it("見直し P2-b: 同じ答えを 2 回扱わない（revalidator を依存に入れない）", () => {
     assert.match(src, /if \(!d \|\| handledHistoryActionDataRef\.current === d\) return;/);
@@ -201,12 +218,28 @@ describe("本番で途中の棚卸を読むだけで見分ける（scripts/stock
         groupItems: { A: [r(1, 30, 0), r(2, 5, 0)], B: [r(3, 4, 2)], C: [r(4, 3, 3)], E: [r(9, 9, 0)] } },
       { id: "count_2", status: "completed", productGroupIds: ["A"], groupItems: { A: [r(1, 1, 0)] } },
     ];
-    const rep = buildReport(counts, [{ sourceId: "count_1", inventoryItemId: "gid://shopify/InventoryItem/3" }]);
+    const rep = buildReport(counts, [{ sourceId: "count_1", inventoryItemId: "gid://shopify/InventoryItem/3", quantityAfter: 2, timestamp: "2026-12-01T00:00:00Z" }]);
     assert.equal(rep.length, 1, "確定済みの棚卸は出さない");
     const st = Object.fromEntries(rep[0].groups.map((g) => [g.groupId, g.state]));
     assert.deepEqual(st, { A: "saveOnly", B: "written", C: "noDiff", D: "unconfirmed", E: "saveOnly" });
     assert.equal(rep[0].groups[0].zeroRows, 2);
     assert.equal(rep[0].needsLook, true);
+  });
+  it("取り消して帳簿に戻したのに記録が残ったグループを reverted と出す（#203 見直し P2-2）", () => {
+    const counts = [{ id: "count_9", status: "in_progress", productGroupIds: ["A", "B"], groupItems: { A: [r(1, 30, 0), r(2, 5, 3)], B: [r(3, 4, 2), r(4, 6, 1)] } }];
+    const logs = [
+      // A: 確定（0・3）→ 取り消し（30・5）。いちばん新しい行は帳簿の数
+      { sourceId: "count_9", inventoryItemId: "gid://shopify/InventoryItem/1", quantityAfter: 0, timestamp: "2026-12-01T01:00:00Z" },
+      { sourceId: "count_9", inventoryItemId: "gid://shopify/InventoryItem/1", quantityAfter: 30, timestamp: "2026-12-01T02:00:00Z" },
+      { sourceId: "count_9", inventoryItemId: "gid://shopify/InventoryItem/2", quantityAfter: 5, timestamp: "2026-12-01T02:00:00Z" },
+      { sourceId: "count_9", inventoryItemId: "gid://shopify/InventoryItem/2", quantityAfter: 3, timestamp: "2026-12-01T01:00:00Z" },
+      // B: 1 行は確定・1 行は戻した → 混ざっている
+      { sourceId: "count_9", inventoryItemId: "gid://shopify/InventoryItem/3", quantityAfter: 2, timestamp: "2026-12-01T01:00:00Z" },
+      { sourceId: "count_9", inventoryItemId: "gid://shopify/InventoryItem/4", quantityAfter: 6, timestamp: "2026-12-01T01:00:00Z" },
+    ];
+    const g = buildReport(counts, logs)[0].groups;
+    assert.deepEqual(g.map((x) => [x.groupId, x.state, x.revertedRows]), [["A", "reverted", 2], ["B", "partial", 1]]);
+    assert.equal(buildReport(counts, logs)[0].needsLook, true);
   });
   it("chunk のパートを結合する（保存した記録も）", () => {
     const merged = mergeChunks([[{ _part: true, countId: "c", partIndex: 1, groupItems: { A: [r(2, 1, 1)] }, savedGroupItems: { B: [r(5, 1, null)] } }],

@@ -56,7 +56,7 @@ try {
   const ids = inProgress.map((c) => String(c.id));
   const logRows = ids.length === 0 ? [] : await prisma.inventoryChangeLog.findMany({
     where: { shop, activity: "inventory_count", sourceId: { in: ids } },
-    select: { sourceId: true, inventoryItemId: true },
+    select: { sourceId: true, inventoryItemId: true, quantityAfter: true, timestamp: true },
   });
   const report = buildReport(inProgress, logRows);
   if (asJson) {
@@ -66,7 +66,7 @@ try {
     for (const r of report) {
       console.log(`\n${r.needsLook ? "★" : " "} ${r.countName || r.countId}  status=${r.status}  location=${r.locationId}  created=${r.createdAt}`);
       for (const g of r.groups) {
-        console.log(`    group ${g.groupId}: ${g.cancelled ? "キャンセル " : ""}${g.state}  行=${g.rows} 差=${g.diffRows} 履歴あり=${g.loggedDiffRows} 0の行=${g.zeroRows} 保存=${g.savedRows}`);
+        console.log(`    group ${g.groupId}: ${g.cancelled ? "キャンセル " : ""}${g.state}  行=${g.rows} 差=${g.diffRows} 履歴あり=${g.loggedDiffRows} 戻した=${g.revertedRows ?? 0} 0の行=${g.zeroRows} 保存=${g.savedRows}`);
       }
     }
   }

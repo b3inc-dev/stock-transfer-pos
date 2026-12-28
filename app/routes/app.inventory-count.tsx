@@ -15,7 +15,7 @@ import type { InventoryCountLike, InventoryCountEntryLike, InputLikeEvent } from
 import type { GraphQLUserError } from "../types/graphql-responses";
 import { adminPlanRedirect } from "../utils/plan-gate.server";
 import { COUNT_VERSION_CONFLICT_MESSAGE, precheckCountsVersion, saveCountAfterInventoryWrite } from "../utils/stocktake-save-after-inventory";
-import { isConfirmedGroup, planConfirmAll, removeGroups, savedMapOf, savedQuantity, setGroup as setSavedGroup } from "../utils/stocktake-saved-items";
+import { isConfirmedGroup, itemsOf, planConfirmAll, removeGroups, savedMapOf, savedQuantity, setGroup as setSavedGroup } from "../utils/stocktake-saved-items";
 import { UNENTERED_MODE_FIELD, isUnenteredQuantity, itemsToWriteInventory, normalizeStocktakeItems, readUnenteredMode, resolveStoredUnentered, summarizeUnentered, type UnenteredMode } from "../utils/stocktake-unentered";
 import { StocktakeConfirmDialog } from "../components/stocktake-confirm-dialog";
 import { StatusBanner } from "../components/admin-ui";
@@ -4686,6 +4686,11 @@ async function handleInventoryCountAction({ request }: ActionFunctionArgs, meta:
     let savedMap = savedMapOf(count as { savedGroupItems?: unknown });
     const applyGroup = (gId: string, items: Array<{ inventoryItemId: string; actualQuantity: number | null; currentQuantity?: number; variantId?: string; sku?: string; title?: string }>) => {
       if (!isConfirmedGroup(groupItemsMap as Record<string, unknown[]>, gId)) {
+        // 全部が未入力（入力欄を全部空にした）なら、保存した記録を消す（古い数が一括確定で在庫に書かれないように・#203 見直し P2-1）
+        if (items.every((i) => isUnenteredQuantity(i.actualQuantity))) {
+          savedMap = removeGroups(savedMap, [gId]);
+          return;
+        }
         savedMap = setSavedGroup(
           savedMap,
           gId,
@@ -4795,6 +4800,15 @@ async function handleInventoryCountAction({ request }: ActionFunctionArgs, meta:
     }
     const count = inventoryCounts.find((c) => String(c.id) === String(countId) || normalizeIdForMatch(c.id) === normalizeIdForMatch(countId));
     if (!count) return { ok: false, error: "棚卸が見つかりません" as const };
+    // 確定済み・キャンセル済みのグループと、終わった棚卸は在庫に書かない（2 回書かない・#203 見直し P3）
+    if (count.status === "completed" || count.status === "cancelled") return { ok: false, error: "この棚卸は終わっています。画面を読み直してください" as const };
+    if (isConfirmedGroup((count as InventoryCountLike).groupItems as Record<string, unknown[]> ?? {}, groupId)) {
+      return { ok: false, error: "このグループはもう確定されています。画面を読み直してください" as const };
+    }
+    const cancelledIdsForGuard: string[] = (count as InventoryCountLike).cancelledGroupIds ?? [];
+    if (Array.isArray(cancelledIdsForGuard) && cancelledIdsForGuard.some((id) => normalizeIdForMatch(id) === normalizeIdForMatch(groupId))) {
+      return { ok: false, error: "このグループはキャンセルされています" as const };
+    }
     // 在庫を書く前に版を比べる。合わなければ在庫に触らずに止める（stocktake-save-after-inventory.ts）
     const versionCheck = await precheckVersionBeforeInventory();
     if (!versionCheck.ok) return { ok: false, error: versionCheck.error };
@@ -5452,6 +5466,8 @@ export default function InventoryCountPage() {
     }
     return savedQuantity(savedMapOf(modalCount as { savedGroupItems?: unknown } | null), groupId, id);
   };
+  /** このグループの保存した記録（#203 見直し P2-1） */
+  const itemsOfSaved = (groupId: string): unknown[] => itemsOf(savedMapOf(modalCount as { savedGroupItems?: unknown } | null), groupId);
   const revalidator = useRevalidator();
   useEffect(() => {
     const d = metafieldRetryFetcher.data as { ok?: boolean; error?: string; retriedCountId?: string } | undefined;
@@ -9826,7 +9842,8 @@ export default function InventoryCountPage() {
                             if (items.length === 0) continue;
                             // 未完了のグループは入力した行だけ数にし、未入力は null のまま保存する（0 にしない。見直し P1 12/27）。
                             // 1 行も入れていない未完了のグループは保存しない（記録だけ完了に見えるのを防ぐ）
-                            if (existing.length === 0 && !items.some((it: InventoryCountEntryLike) => enteredActualForIncomplete(groupId, it) != null)) continue;
+                            // ただし前に保存した記録があるグループは、全部を空にしたときも送る（サーバーが保存した記録を消す・#203 見直し P2-1）
+                            if (existing.length === 0 && !items.some((it: InventoryCountEntryLike) => enteredActualForIncomplete(groupId, it) != null) && itemsOfSaved(groupId).length === 0) continue;
                             groups[groupId] = items.map((it: InventoryCountEntryLike) => ({
                               inventoryItemId: it.inventoryItemId,
                               actualQuantity:
@@ -9950,7 +9967,10 @@ export default function InventoryCountPage() {
                             const msg = incompleteCount === allGroupIds.length
                               ? "棚卸全体をキャンセルしますか？在庫は変更されません。"
                               : "未完了のグループのみキャンセルします。よろしいですか？";
-                            if (!confirm(msg)) return;
+                            // 保存しただけの数は、キャンセルすると在庫に書かれずに残らない（#203 見直し P3）
+                            const savedGroupCount = allGroupIds.filter((id) => getGroupItemsByKey(groupItemsMap as Record<string, unknown[]>, id).length === 0 && !cancelledSet.has(normalizeIdForMatch(id)) && itemsOfSaved(String(id)).length > 0).length;
+                            const savedNote = savedGroupCount > 0 ? `\n\n保存した数があるグループが ${savedGroupCount} 件あります。キャンセルすると、保存した数は在庫に書かれません。` : "";
+                            if (!confirm(msg + savedNote)) return;
                             const fd = new FormData();
                             fd.set("action", "cancel_stocktake");
                             fd.set("inventoryCountsVersion", String(inventoryCountsVersion));
