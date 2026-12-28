@@ -25,13 +25,14 @@
   "historyDetail.headingInbound": "Inbound transfer details",
   "historyDetail.back": "Back to transfers",
   "historyDetail.info": "Transfer information",
-  "historyDetail.origin": "From: {{name}}",
-  "historyDetail.destination": "To: {{name}}",
+  "historyDetail.origin": "Origin: {{name}}",
+  "historyDetail.destination": "Destination: {{name}}",
   "historyDetail.date": "Date: {{date}}",
   "historyDetail.items": "Items",
   "historyDetail.noItems": "No items",
   "historyDetail.noTitle": "(No product name)",
+  "historyDetail.sku": "SKU: {{sku}}",
   "historyDetail.barcode": "Barcode: {{barcode}}",
-  "historyDetail.options": "Options: {{options}}",
+  "historyDetail.options": "Variant: {{options}}",
   "historyDetail.quantity": "Quantity: {{quantity}}"
 }

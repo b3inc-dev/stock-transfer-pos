@@ -239,7 +239,7 @@ export default function HistoryDetailPage() {
                         </s-text>
                         {item.sku ? (
                           <s-text color="subdued">
-                            SKU: {item.sku}
+                            {t("historyDetail.sku", { sku: item.sku })}
                           </s-text>
                         ) : null}
                         {item.barcode ? (

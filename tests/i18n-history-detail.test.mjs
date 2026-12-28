@@ -20,6 +20,7 @@ test("履歴の詳細の日本語は移す前と同じ", () => {
   assert.equal(ja("historyDetail.noItems"), "商品明細がありません");
   assert.equal(ja("historyDetail.noTitle"), "(商品名なし)");
   assert.equal(ja("historyDetail.barcode", { barcode: "4901234567890" }), "JAN: 4901234567890");
+  assert.equal(ja("historyDetail.sku", { sku: "AB-1" }), "SKU: AB-1", "移す前の「SKU: {item.sku}」と同じ");
   assert.equal(ja("historyDetail.options", { options: "赤 / M" }), "オプション: 赤 / M");
   assert.equal(ja("historyDetail.quantity", { quantity: 3 }), "数量: 3");
   // 値が無いときも、前（JSX で空になった）と同じく空で出す
@@ -30,7 +31,10 @@ test("履歴の詳細の日本語は移す前と同じ", () => {
 test("履歴の詳細の英語がある", () => {
   assert.equal(en("historyDetail.headingOutbound"), "Outbound transfer details");
   assert.equal(en("historyDetail.quantity", { quantity: 3 }), "Quantity: 3");
-  assert.equal(en("historyDetail.origin", { name: "Main" }), "From: Main");
+  assert.equal(en("historyDetail.origin", { name: "Main" }), "Origin: Main");
+  assert.equal(en("historyDetail.destination", { name: "Shop" }), "Destination: Shop");
+  assert.equal(en("historyDetail.options", { options: "M / Red" }), "Variant: M / Red");
+  assert.equal(en("historyDetail.sku", { sku: "AB-1" }), "SKU: AB-1");
 });
 
 test("履歴の詳細の画面に日本語の文が残っていない（コメントは除く）", () => {
