@@ -5466,6 +5466,8 @@ export default function InventoryCountPage() {
     }
     return savedQuantity(savedMapOf(modalCount as { savedGroupItems?: unknown } | null), groupId, id);
   };
+  /** このグループで入力欄をはっきり空にした行がある（#203 見直し 4 回目 P3） */
+  const hasExplicitClear = (groupId: string): boolean => Object.values(modalEditedQuantities[groupId] ?? {}).some((v) => v == null);
   /** このグループの保存した記録（#203 見直し P2-1） */
   const itemsOfSaved = (groupId: string): unknown[] => itemsOf(savedMapOf(modalCount as { savedGroupItems?: unknown } | null), groupId);
   const revalidator = useRevalidator();
@@ -9842,8 +9844,9 @@ export default function InventoryCountPage() {
                             if (items.length === 0) continue;
                             // 未完了のグループは入力した行だけ数にし、未入力は null のまま保存する（0 にしない。見直し P1 12/27）。
                             // 1 行も入れていない未完了のグループは保存しない（記録だけ完了に見えるのを防ぐ）
-                            // ただし前に保存した記録があるグループは、全部を空にしたときも送る（サーバーが保存した記録を消す・#203 見直し P2-1）
-                            if (existing.length === 0 && !items.some((it: InventoryCountEntryLike) => enteredActualForIncomplete(groupId, it) != null) && itemsOfSaved(groupId).length === 0) continue;
+                            // ただし前に保存した記録があるグループで、入力欄をはっきり空にした行があるときは送る（サーバーが保存した記録を消す・#203 見直し P2-1）。
+                            // 触っていないだけ（保存した記録の商品が今のリストと合わないときを含む）では送らず、保存した記録を消さない（#203 見直し 4 回目 P3）
+                            if (existing.length === 0 && !items.some((it: InventoryCountEntryLike) => enteredActualForIncomplete(groupId, it) != null) && !(itemsOfSaved(groupId).length > 0 && hasExplicitClear(groupId))) continue;
                             groups[groupId] = items.map((it: InventoryCountEntryLike) => ({
                               inventoryItemId: it.inventoryItemId,
                               actualQuantity:
@@ -9859,6 +9862,8 @@ export default function InventoryCountPage() {
                           if (Object.keys(groups).length === 0) return;
                           const fd = new FormData();
                           fd.set("action", "update_stocktake_quantity");
+                          // 版を送り、ほかの操作とぶつかったら上書きせずに知らせる（前から送っていなかった・#203 見直し 4 回目 P3）
+                          fd.set("inventoryCountsVersion", String(inventoryCountsVersion));
                           fd.set("countId", modalCount.id);
                           fd.set("groups", JSON.stringify(groups));
                           historyActionFetcher.submit(fd, { method: "post" });

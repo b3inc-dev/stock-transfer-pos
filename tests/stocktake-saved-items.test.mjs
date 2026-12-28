@@ -117,9 +117,15 @@ describe("管理画面の窓（保存した数の表示と送り方）", () => {
     assert.match(src, /savedGroupItems: d\.savedGroupItems \}/);
   });
   it("見直し P2-1: 保存した記録があるグループは全部を空にしても送り、サーバーは保存した記録を消す", () => {
-    assert.match(src, /enteredActualForIncomplete\(groupId, it\) != null\) && itemsOfSaved\(groupId\)\.length === 0\) continue;/);
+    assert.match(src, /enteredActualForIncomplete\(groupId, it\) != null\) && !\(itemsOfSaved\(groupId\)\.length > 0 && hasExplicitClear\(groupId\)\)\) continue;/);
+    // 触っていないだけでは送らない（保存した記録の商品が今のリストと合わなくても消さない・4 回目 P3）
+    assert.match(src, /const hasExplicitClear = \(groupId: string\): boolean => Object\.values\(modalEditedQuantities\[groupId\] \?\? \{\}\)\.some\(\(v\) => v == null\);/);
     const b = block("update_stocktake_quantity");
     assert.match(b, /if \(items\.every\(\(i\) => isUnenteredQuantity\(i\.actualQuantity\)\)\) \{\s*savedMap = removeGroups\(savedMap, \[gId\]\);\s*return;/);
+  });
+  it("見直し 4 回目 P3: 保存にも版を送る", () => {
+    const i = src.indexOf('fd.set("action", "update_stocktake_quantity");');
+    assert.match(src.slice(i, i + 300), /fd\.set\("inventoryCountsVersion", String\(inventoryCountsVersion\)\);/);
   });
   it("見直し P3: このグループを確定は、確定済み・キャンセル済み・終わった棚卸では在庫を書かない", () => {
     const b = block("confirm_stocktake_group");
