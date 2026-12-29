@@ -46,7 +46,8 @@ test("部品に日本語の文が残っていない・t を依存に入れてい
 
 test("取置の期限: 知らないコードはキーの名前でなく保存の失敗の文（#211 見直し P3）", () => {
   const src = readFileSync("app/routes/app.reservations_.settings.tsx", "utf8");
-  assert.match(src, /t\(SETTINGS_ERROR_KEYS\[result\.error\] \?\? "reservationSettings\.error\.saveFailed"\)/);
+  assert.match(src, /t\(settingsErrorKey\(result\.error\)\)/);
+  assert.match(src, /: "reservationSettings\.error\.saveFailed";/);
   // 返しうるコードはすべて ja・en の辞書にある
   const codes = [...src.matchAll(/error: "(\w+)" as SettingsError/g)].map((m) => m[1]);
   assert.deepEqual(codes.sort(), ["invalidDays", "saveFailed"]);
