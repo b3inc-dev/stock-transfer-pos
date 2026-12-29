@@ -716,29 +716,55 @@ export function StatusBanner({
   );
 }
 
-const BADGE_TONES: Record<string, "success" | "info" | "neutral" | "warning" | "critical" | "caution"> = {
-  適用中: "success",
-  有効: "success",
-  完了: "success",
-  付与済み: "success",
-  開始前: "info",
-  受付: "info",
-  処理中: "info",
-  実行中: "info",
-  停止中: "neutral",
-  終了: "neutral",
-  無効: "neutral",
-  下書き: "neutral",
-  未設定: "warning",
-  要確認: "warning",
-  一部失敗: "warning",
-  失敗: "critical",
-  エラー: "critical",
+type BadgeTone = "success" | "info" | "neutral" | "warning" | "critical" | "caution";
+
+/** 状態のキー → 色。英語の表示でも色が変わらないよう、表示の文でなくキーで決める（i18n ②-4） */
+export const BADGE_TONE_BY_STATE = {
+  active: "success",
+  enabled: "success",
+  completed: "success",
+  granted: "success",
+  scheduled: "info",
+  received: "info",
+  processing: "info",
+  running: "info",
+  paused: "neutral",
+  ended: "neutral",
+  disabled: "neutral",
+  draft: "neutral",
+  unset: "warning",
+  needsReview: "warning",
+  partialFailure: "warning",
+  failed: "critical",
+  error: "critical",
+} as const satisfies Record<string, BadgeTone>;
+export type BadgeState = keyof typeof BADGE_TONE_BY_STATE;
+
+/** 前からの呼び方（state を渡さず日本語のラベルだけ）のための対応。画面ごとの PR で state を渡す形に移したら消す */
+const JA_LABEL_TO_STATE: Record<string, BadgeState> = {
+  適用中: "active",
+  有効: "enabled",
+  完了: "completed",
+  付与済み: "granted",
+  開始前: "scheduled",
+  受付: "received",
+  処理中: "processing",
+  実行中: "running",
+  停止中: "paused",
+  終了: "ended",
+  無効: "disabled",
+  下書き: "draft",
+  未設定: "unset",
+  要確認: "needsReview",
+  一部失敗: "partialFailure",
+  失敗: "failed",
+  エラー: "error",
 };
 
 /** 状態はバッジで出す。色は意味で決める（緑=有効・完了、青=これから・処理中、灰=停止・終了、黄=要確認、赤=失敗）。 */
-export function StateBadge({ label, tone }: { label: string; tone?: "success" | "info" | "neutral" | "warning" | "critical" | "caution" }) {
-  return <s-badge tone={tone ?? BADGE_TONES[label] ?? "neutral"}>{label}</s-badge>;
+export function StateBadge({ label, tone, state }: { label: string; tone?: BadgeTone; state?: BadgeState }) {
+  const key = state ?? JA_LABEL_TO_STATE[label];
+  return <s-badge tone={tone ?? (key ? BADGE_TONE_BY_STATE[key] : undefined) ?? "neutral"}>{label}</s-badge>;
 }
 
 /** まだ何もない一覧に出す表示。見出し＋1文＋最初の操作のボタン。 */
@@ -1029,8 +1055,12 @@ export function PrimaryLink({ to, children, icon }: { to: string; children: Reac
  * そのため画面の中の左上にも「←」だけのボタンを置く（触れたときだけ灰色の角丸の背景）。帯の文字は戻り先の画面名にする。
  * s-page の直下、Admin-body の前に置く。
  */
-export function BackAction({ to, label }: { to: string; label: string }) {
-  const parent = label.replace(/へ戻る$/, "");
+/**
+ * 戻るボタンとパンくず。parent はパンくずに出す親の画面の名前（英語でも働くよう呼ぶ側が渡す・i18n ②-4）。
+ * 渡さないときは前と同じく label の末尾の「へ戻る」を外す（日本語のときだけ働く。画面ごとの PR で parent を渡す形に移す）
+ */
+export function BackAction({ to, label, parent: parentProp }: { to: string; label: string; parent?: string }) {
+  const parent = parentProp ?? label.replace(/へ戻る$/, "");
   return (
     <>
       <s-link slot="breadcrumb-actions" href={to}>
