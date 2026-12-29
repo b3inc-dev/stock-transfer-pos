@@ -5,6 +5,7 @@
   "common.loading": "読み込み中…",
   "common.itemsTotal": "{{count}} 件・合計 {{total}}",
   "common.noPermission": "権限がありません",
+  "common.noPermissionBody": "この画面を開く権限がありません。設定の保存と履歴の照会は表示しません。",
   "common.plan": "プラン",
   "common.usage": "利用枠",
   "common.moreActions": "その他の操作",

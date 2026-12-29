@@ -23,6 +23,8 @@ test("移す前の日本語と同じ（admin-ui.tsx）", () => {
     "common.appNavLabel": "アプリ",
   };
   for (const [k, v] of Object.entries(before)) assert.equal(ja(k), v, k);
+  // T さんの決定（#79 8174188738・12/29 13:18）: 1 文目だけ「この店舗のポイント画面」→「この画面」に直す（Shop Point の名残り）。2 文目は前のまま
+  assert.equal(ja("common.noPermissionBody"), "この画面を開く権限がありません。設定の保存と履歴の照会は表示しません。");
   // 前は `${label}を絞り込む`
   assert.equal(ja("common.filterBy", { label: "ロケーション" }), "ロケーションを絞り込む");
   // 前は 「{query}」に合うものはありません。 と {value.length} 件を選択中
@@ -36,12 +38,25 @@ test("英語がある", () => {
   assert.equal(en("common.noPermission"), "No permission");
 });
 
-test("admin-ui.tsx に日本語の文が残っていない（コメントは除く）", () => {
+test("admin-ui.tsx に日本語の文が残っていない（コメントは除く・改行をはさんだ JSX の文も見る）", () => {
   const code = readFileSync("app/components/admin-ui.tsx", "utf8")
     .replace(/\{\/\*[\s\S]*?\*\/\}/g, "")
     .replace(/\/\*[\s\S]*?\*\//g, "")
-    .replace(/\/\/.*$/gm, "");
-  assert.ok(!/["'`>][^"'`<\n]*[\u3040-\u30ff\u4e00-\u9fff][^"'`<\n]*["'`<]/.test(code));
+    .replace(/\/\/.*$/gm, "")
+    // BADGE_TONES は表示の文でなく、画面が渡すラベルから色を引く表（キーで決める形への直しは画面ごとの PR の前に別で・#209 見直し P3）
+    .replace(/const BADGE_TONES[\s\S]*?\n\};\n/, "");
+  const JA = /[\u3040-\u30ff\u4e00-\u9fff]/;
+  // 文字列（"…"・'…'・`…`）
+  const strings = code.match(/"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`/g) ?? [];
+  // JSX の文（> と < のあいだ。改行をはさんでもよい。コードの記号 { } ( ) ; = を含むものは文ではない）
+  const texts = code.match(/>[^<>{}();=]*</g) ?? [];
+  const left = [...strings, ...texts].filter((x) => JA.test(x));
+  assert.deepEqual(left, []);
+});
+
+test("試験の見つけ方が改行をはさんだ JSX の文を見落とさない", () => {
+  const sample = "<span>\n          この画面を開く権限がありません。\n        </span>";
+  assert.ok((sample.match(/>[^<>{}();=]*</g) ?? []).some((x) => /[\u3040-\u30ff\u4e00-\u9fff]/.test(x)));
 });
 
 test("呼ぶ側が渡す文（label・emptyText）は今までどおり優先する", () => {

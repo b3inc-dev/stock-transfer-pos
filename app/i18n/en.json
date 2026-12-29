@@ -5,6 +5,7 @@
   "common.loading": "Loading…",
   "common.itemsTotal": "{{count}} items · total {{total}}",
   "common.noPermission": "No permission",
+  "common.noPermissionBody": "You don't have permission to open this page. Saving settings and viewing history are hidden.",
   "common.plan": "Plan",
   "common.usage": "Usage",
   "common.moreActions": "More actions",

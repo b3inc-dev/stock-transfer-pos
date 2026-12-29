@@ -654,7 +654,7 @@ export function EntitlementNotice({
     return (
       <StatusBanner tone="critical" heading={t("common.noPermission")}>
         <span data-blocked-reason="staff_permission">
-          この店舗のポイント画面を開く権限がありません。設定の保存と履歴の照会は表示しません。
+          {t("common.noPermissionBody")}
         </span>
       </StatusBanner>
     );
@@ -1150,7 +1150,7 @@ export function SaveBar({
     } catch {
       // App Bridge が無い（テストなど）ときは画面内の表示だけにする
     }
-  }, [status, tone, shopify]);
+  }, [status, tone, shopify, t]);
 
   const save = (event: MouseEvent<HTMLButtonElement>) => {
     event.preventDefault();
