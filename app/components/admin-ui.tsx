@@ -3,6 +3,7 @@
 import { Form, Link, useNavigate } from "react-router";
 import { useEffect, useId, useRef, useState, type InputHTMLAttributes, type MouseEvent, type ReactNode } from "react";
 import { SaveBar as AppSaveBar, useAppBridge } from "@shopify/app-bridge-react";
+import { useI18n } from "../i18n/I18nProvider";
 
 /** POS Stock のナビ、白カード、主操作、補足、保存エラーに合わせた共通見た目。 */
 export const adminCss = `
@@ -643,6 +644,7 @@ export function EntitlementNotice({
   /** 配布・プランの案内（対応が要らない表示）を出すか。ホームの横の列だけで出し、ほかの画面では警告だけ出す（11/19 T） */
   showPlan?: boolean;
 }) {
+  const { t } = useI18n();
   // showPlan はホームの横の列の案内カードだけを描く。警告（権限・プラン・利用枠）は上の通常の呼び出しが描く（二重に出さない）
   if (showPlan) {
     if (reason === "staff_permission" || !entitlement || entitlement.upgradePrompt || entitlement.usagePrompt) return null;
@@ -650,9 +652,9 @@ export function EntitlementNotice({
   }
   if (reason === "staff_permission") {
     return (
-      <StatusBanner tone="critical" heading="権限がありません">
+      <StatusBanner tone="critical" heading={t("common.noPermission")}>
         <span data-blocked-reason="staff_permission">
-          この店舗のポイント画面を開く権限がありません。設定の保存と履歴の照会は表示しません。
+          {t("common.noPermissionBody")}
         </span>
       </StatusBanner>
     );
@@ -660,7 +662,7 @@ export function EntitlementNotice({
   if (!entitlement) return null;
   if (entitlement.upgradePrompt) {
     return (
-      <StatusBanner tone="warning" heading={entitlement.upgradeLabel ?? "プラン"}>
+      <StatusBanner tone="warning" heading={entitlement.upgradeLabel ?? t("common.plan")}>
         <span data-upgrade-prompt="true" data-distribution={entitlement.channel}>
           {entitlement.body}
         </span>
@@ -669,7 +671,7 @@ export function EntitlementNotice({
   }
   if (entitlement.usagePrompt) {
     return (
-      <StatusBanner tone="warning" heading={entitlement.usageLabel ?? "利用枠"}>
+      <StatusBanner tone="warning" heading={entitlement.usageLabel ?? t("common.usage")}>
         <span data-usage-prompt="true" data-distribution={entitlement.channel}>
           {entitlement.body}
         </span>
@@ -773,6 +775,7 @@ export function ConfirmAction({
   /** icon: 一覧・表の行の削除。ゴミ箱マークだけのボタン（文字なし、読み上げとツールチップは label） */
   trigger?: "critical" | "secondary" | "menu" | "icon";
 }) {
+  const { t } = useI18n();
   const id = "confirm-" + useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const hide = () => {
     const modal = document.getElementById(id) as (HTMLElement & { hideOverlay?: () => void }) | null;
@@ -793,7 +796,7 @@ export function ConfirmAction({
           {Object.entries(fields).map(([name, value]) => <input key={name} type="hidden" name={name} value={value} />)}
           <p className="Admin-confirm-text">{message}</p>
           <div className="Admin-confirm-actions">
-            <button type="button" className="Admin-secondary" onClick={hide}>キャンセル</button>
+            <button type="button" className="Admin-secondary" onClick={hide}>{t("common.cancel")}</button>
             <button type="submit" className="Admin-critical" disabled={disabled}>{confirmLabel ?? label}</button>
           </div>
         </Form>
@@ -828,7 +831,9 @@ export function MoveIconButton({ label, direction, onClick, disabled = false }: 
 }
 
 /** 表の行で3つ目以降の操作をまとめる「…」ボタン。中身は ConfirmAction trigger="menu" やボタン。 */
-export function MoreActions({ label = "その他の操作", children }: { label?: string; children: ReactNode }) {
+export function MoreActions({ label: labelProp, children }: { label?: string; children: ReactNode }) {
+  const { t } = useI18n();
+  const label = labelProp ?? t("common.moreActions");
   const id = "more-" + useId().replace(/[^a-zA-Z0-9_-]/g, "");
   return (
     <>
@@ -845,6 +850,7 @@ export function MoreActions({ label = "その他の操作", children }: { label?
  * アイコンは全部の行に付けるか、全部付けないか（Built for Shopify 4.1.1）。
  */
 export function SummaryRows({ rows }: { rows: { key: string; title: ReactNode; text: ReactNode; icon?: string; to?: string; actionLabel?: string; action?: ReactNode }[] }) {
+  const { t } = useI18n();
   const withIcons = rows.every((row) => row.icon);
   return (
     <div data-summary-rows="true">
@@ -855,7 +861,7 @@ export function SummaryRows({ rows }: { rows: { key: string; title: ReactNode; t
             <div className="Admin-sum-title">{row.title}</div>
             <div className="Admin-sum-text">{row.text}</div>
           </div>
-          {row.action ?? (row.to ? <SecondaryLink small to={row.to}>{row.actionLabel ?? "編集"}</SecondaryLink> : null)}
+          {row.action ?? (row.to ? <SecondaryLink small to={row.to}>{row.actionLabel ?? t("common.edit")}</SecondaryLink> : null)}
         </div>
       ))}
     </div>
@@ -928,7 +934,7 @@ export function PickList({
   onChange,
   allLabel,
   name,
-  emptyText = "選べる項目がありません。",
+  emptyText: emptyTextProp,
 }: {
   label: string;
   items: { id: string; name: string; note?: string }[];
@@ -938,6 +944,8 @@ export function PickList({
   name?: string;
   emptyText?: string;
 }) {
+  const { t } = useI18n();
+  const emptyText = emptyTextProp ?? t("common.noChoices");
   const [query, setQuery] = useState("");
   const shown = query.trim() ? items.filter((item) => item.name.toLowerCase().includes(query.trim().toLowerCase())) : items;
   const toggle = (id: string) => onChange(value.includes(id) ? value.filter((item) => item !== id) : [...value, id]);
@@ -945,7 +953,7 @@ export function PickList({
     <div role="group" aria-label={label}>
       {items.length > 6 ? (
         <div className="Admin-pick-search" data-not-form-value>
-          <input type="search" className="Admin-input" placeholder={`${label}を絞り込む`} aria-label={`${label}を絞り込む`} value={query}
+          <input type="search" className="Admin-input" placeholder={t("common.filterBy", { label })} aria-label={t("common.filterBy", { label })} value={query}
             onChange={(event) => setQuery(event.currentTarget.value)} onKeyDown={(event) => { if (event.key === "Enter") event.preventDefault(); }} />
         </div>
       ) : null}
@@ -964,9 +972,9 @@ export function PickList({
           </label>
         ))}
         {items.length === 0 ? <p className="Admin-note" style={{ margin: 8 }}>{emptyText}</p> : null}
-        {items.length > 0 && shown.length === 0 ? <p className="Admin-note" style={{ margin: 8 }}>「{query}」に合うものはありません。</p> : null}
+        {items.length > 0 && shown.length === 0 ? <p className="Admin-note" style={{ margin: 8 }}>{t("common.noMatch", { query })}</p> : null}
       </div>
-      {value.length > 0 ? <p className="Admin-pick-count">{value.length} 件を選択中</p> : null}
+      {value.length > 0 ? <p className="Admin-pick-count">{t("common.selectedCount", { count: value.length })}</p> : null}
       {name ? value.map((id) => <input key={id} type="hidden" name={name} value={id} />) : null}
     </div>
   );
@@ -1067,6 +1075,7 @@ export function SaveBar({
   /** 以前の画面内の保存ボタン。Shopify の帯に移したので描かない（呼び出し側の互換のため受け取る） */
   children?: ReactNode;
 }) {
+  const { t } = useI18n();
   const id = "save-" + useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const marker = useRef<HTMLSpanElement | null>(null);
   const [dirty, setDirty] = useState(false);
@@ -1135,13 +1144,13 @@ export function SaveBar({
     lastStatus.current = status;
     // トーストは成功のときだけ。失敗は消えるトーストにせず、画面の赤いお知らせと欄の下に残す（Built for Shopify 4.2.4）
     if (!status || status === previous || tone === "critical") return;
-    const text = typeof status === "string" ? status : "保存しました";
+    const text = typeof status === "string" ? status : t("common.saved");
     try {
       shopify.toast.show(text);
     } catch {
       // App Bridge が無い（テストなど）ときは画面内の表示だけにする
     }
-  }, [status, tone, shopify]);
+  }, [status, tone, shopify, t]);
 
   const save = (event: MouseEvent<HTMLButtonElement>) => {
     event.preventDefault();
@@ -1161,8 +1170,8 @@ export function SaveBar({
     <>
       <span ref={marker} hidden data-save-bar={id} />
       <AppSaveBar id={id} open={dirty && active === id}>
-        <button type="button" variant="primary" onClick={save}>保存</button>
-        <button type="button" onClick={discard}>破棄</button>
+        <button type="button" variant="primary" onClick={save}>{t("common.save")}</button>
+        <button type="button" onClick={discard}>{t("common.discard")}</button>
       </AppSaveBar>
     </>
   );
@@ -1247,8 +1256,9 @@ export function AppNavBarView({
   pathname: string;
   search: string;
 }) {
+  const { t } = useI18n();
   return (
-    <nav className="Admin-nav" data-app-nav="shop-point" aria-label="アプリ" ref={scrollActiveIntoView}>
+    <nav className="Admin-nav" data-app-nav="shop-point" aria-label={t("common.appNavLabel")} ref={scrollActiveIntoView}>
       {items.map((item) => {
         // 親の画面の下の編集画面（/app/earn-rules/earn など）でも親を選択中にする
         const active = pathname === item.path || (item.path !== "/app" && pathname.startsWith(`${item.path}/`))
