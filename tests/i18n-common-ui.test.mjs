@@ -64,8 +64,8 @@ test("状態のバッジは表示の文でなくキーで色を決め、前の�
   assert.match(code, /const key = state \?\? JA_LABEL_TO_STATE\[label\];/);
   // 前の表と同じ色（日本語のラベル → 色）
   const before = { 適用中: "success", 有効: "success", 完了: "success", 付与済み: "success", 開始前: "info", 受付: "info", 処理中: "info", 実行中: "info", 停止中: "neutral", 終了: "neutral", 無効: "neutral", 下書き: "neutral", 未設定: "warning", 要確認: "warning", 一部失敗: "warning", 失敗: "critical", エラー: "critical" };
-  const byState = Object.fromEntries([...code.matchAll(/^  (\w+): "(success|info|neutral|warning|critical|caution)",$/gm)].map((m) => [m[1], m[2]]));
-  const jaToState = Object.fromEntries([...code.matchAll(/^  ([\u3040-\u30ff\u4e00-\u9fff]+): "(\w+)",$/gm)].map((m) => [m[1], m[2]]));
+  const byState = Object.fromEntries([...code.matchAll(/^ {2}(\w+): "(success|info|neutral|warning|critical|caution)",$/gm)].map((m) => [m[1], m[2]]));
+  const jaToState = Object.fromEntries([...code.matchAll(/^ {2}([\u3040-\u30ff\u4e00-\u9fff]+): "(\w+)",$/gm)].map((m) => [m[1], m[2]]));
   for (const [label, tone] of Object.entries(before)) assert.equal(byState[jaToState[label]], tone, label);
 });
 
