@@ -48,5 +48,15 @@
   "historyDetail.sku": "SKU: {{sku}}",
   "historyDetail.barcode": "Barcode: {{barcode}}",
   "historyDetail.options": "Variant: {{options}}",
-  "historyDetail.quantity": "Quantity: {{quantity}}"
+  "historyDetail.quantity": "Quantity: {{quantity}}",
+  "reservationSettings.heading": "Reservation period",
+  "reservationSettings.back": "Back to reservations",
+  "reservationSettings.backParent": "Reservations",
+  "reservationSettings.errorHeading": "Check settings and permissions",
+  "reservationSettings.blockTitle": "Pickup deadline",
+  "reservationSettings.blockDescription": "Set how many days after registration items are held, for all locations. Changes apply to new reservations.",
+  "reservationSettings.daysLabel": "Default hold period",
+  "reservationSettings.daysUnit": "days",
+  "reservationSettings.error.invalidDays": "Enter a whole number of days from 1 to 365",
+  "reservationSettings.error.saveFailed": "Couldn't save the settings. Please try again."
 }

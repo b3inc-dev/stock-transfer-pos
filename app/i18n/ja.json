@@ -48,5 +48,15 @@
   "historyDetail.sku": "SKU: {{sku}}",
   "historyDetail.barcode": "JAN: {{barcode}}",
   "historyDetail.options": "オプション: {{options}}",
-  "historyDetail.quantity": "数量: {{quantity}}"
+  "historyDetail.quantity": "数量: {{quantity}}",
+  "reservationSettings.heading": "取置の期限",
+  "reservationSettings.back": "取置へ戻る",
+  "reservationSettings.backParent": "取置",
+  "reservationSettings.errorHeading": "設定・権限を確認してください",
+  "reservationSettings.blockTitle": "受取期限",
+  "reservationSettings.blockDescription": "登録日の何日後まで取り置くかを全店舗共通で設定します。変更は新しい取置に適用されます。",
+  "reservationSettings.daysLabel": "標準取置日数",
+  "reservationSettings.daysUnit": "日",
+  "reservationSettings.error.invalidDays": "標準取置日数は1〜365日の整数で入力してください",
+  "reservationSettings.error.saveFailed": "設定を保存できませんでした。もう一度お試しください"
 }

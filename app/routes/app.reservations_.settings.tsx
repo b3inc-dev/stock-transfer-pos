@@ -8,6 +8,10 @@ import db from "../db.server";
 import { adminPlanRedirect } from "../utils/plan-gate.server";
 import { reservationsEnabled } from "../utils/reservations.server";
 import { AdminBlock, BackAction, SaveBar, StatusBanner, UnitInput } from "../components/admin-ui";
+import { useI18n } from "../i18n/I18nProvider";
+
+// 失敗は文でなく理由のコードで返し、画面で言語に合わせて出す（i18n ②-5）
+type SettingsError = "" | "invalidDays" | "saveFailed";
 
 export async function loader({ request }: LoaderFunctionArgs) {
   if (!reservationsEnabled()) throw new Response("Not found", { status: 404 });
@@ -22,22 +26,24 @@ export async function action({ request }: ActionFunctionArgs) {
   if (blocked) return blocked;
   const form = await request.formData();
   const days = Number(form.get("days"));
-  if (!Number.isInteger(days) || days < 1 || days > 365) return data({ ok: false, error: "標準取置日数は1〜365日の整数で入力してください", saved: 0 }, { status: 400 });
+  if (!Number.isInteger(days) || days < 1 || days > 365) return data({ ok: false, error: "invalidDays" as SettingsError, saved: 0 }, { status: 400 });
   try {
     await db.stockReservationSettings.upsert({ where: { shop: session.shop }, create: { shop: session.shop, days }, update: { days } });
-    return data({ ok: true, error: "", saved: Date.now() });
-  } catch { return data({ ok: false, error: "設定を保存できませんでした。もう一度お試しください", saved: 0 }, { status: 500 }); }
+    return data({ ok: true, error: "" as SettingsError, saved: Date.now() });
+  } catch { return data({ ok: false, error: "saveFailed" as SettingsError, saved: 0 }, { status: 500 }); }
 }
 export default function ReservationSettings() {
   const { days } = useLoaderData<typeof loader>();
   const [scopeError, setScopeError] = useState("");
   const result = useActionData<typeof action>();
   const busy = useNavigation().state !== "idle";
-  return <s-page heading="取置の期限"><BackAction to="/app/reservations" label="取置へ戻る" /><div className="Admin-body"><ReservationNav selected="settings" /><ReservationScopeAccess onError={setScopeError} />
-    {result?.error || scopeError ? <StatusBanner tone="critical" heading="設定・権限を確認してください">{result?.error || scopeError}</StatusBanner> : null}
+  const { t } = useI18n();
+  const resultError = result?.error ? t(`reservationSettings.error.${result.error}`) : "";
+  return <s-page heading={t("reservationSettings.heading")}><BackAction to="/app/reservations" label={t("reservationSettings.back")} parent={t("reservationSettings.backParent")} /><div className="Admin-body"><ReservationNav selected="settings" /><ReservationScopeAccess onError={setScopeError} />
+    {resultError || scopeError ? <StatusBanner tone="critical" heading={t("reservationSettings.errorHeading")}>{resultError || scopeError}</StatusBanner> : null}
     <Form method="post"><SaveBar status={result?.ok ? result.saved : undefined} failed={result?.ok === false} />
-      <AdminBlock title="受取期限" description="登録日の何日後まで取り置くかを全店舗共通で設定します。変更は新しい取置に適用されます。">
-        <UnitInput label="標準取置日数" unit="日" name="days" type="number" min={1} max={365} step={1} defaultValue={days} required disabled={busy} />
+      <AdminBlock title={t("reservationSettings.blockTitle")} description={t("reservationSettings.blockDescription")}>
+        <UnitInput label={t("reservationSettings.daysLabel")} unit={t("reservationSettings.daysUnit")} name="days" type="number" min={1} max={365} step={1} defaultValue={days} required disabled={busy} />
       </AdminBlock>
     </Form>
   </div></s-page>;
