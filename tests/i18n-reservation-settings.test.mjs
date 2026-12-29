@@ -29,7 +29,8 @@ test("移す前の日本語と同じ", () => {
 test("サーバーは失敗を理由のコードで返し、画面で辞書の文にする", () => {
   assert.match(src, /error: "invalidDays" as SettingsError/);
   assert.match(src, /error: "saveFailed" as SettingsError/);
-  assert.match(src, /const resultError = result\?\.error \? t\(`reservationSettings\.error\.\$\{result\.error\}`\) : "";/);
+  // ②-6 で知らないコードは saveFailed の文にした（tests/i18n-reservation-scope.test.mjs）
+  assert.match(src, /const resultError = result\?\.error \? t\(SETTINGS_ERROR_KEYS\[result\.error\] \?\? "reservationSettings\.error\.saveFailed"\) : "";/);
 });
 
 test("英語がある", () => {
