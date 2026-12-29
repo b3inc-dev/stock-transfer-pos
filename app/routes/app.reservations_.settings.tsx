@@ -12,6 +12,10 @@ import { useI18n } from "../i18n/I18nProvider";
 
 // 失敗は文でなく理由のコードで返し、画面で言語に合わせて出す（i18n ②-5）
 type SettingsError = "" | "invalidDays" | "saveFailed";
+const SETTINGS_ERROR_KEYS: Record<string, string> = {
+  invalidDays: "reservationSettings.error.invalidDays",
+  saveFailed: "reservationSettings.error.saveFailed",
+};
 
 export async function loader({ request }: LoaderFunctionArgs) {
   if (!reservationsEnabled()) throw new Response("Not found", { status: 404 });
@@ -38,7 +42,8 @@ export default function ReservationSettings() {
   const result = useActionData<typeof action>();
   const busy = useNavigation().state !== "idle";
   const { t } = useI18n();
-  const resultError = result?.error ? t(`reservationSettings.error.${result.error}`) : "";
+  // 知らないコードは保存の失敗の文にする（キーの名前を出さない・#211 見直し P3）
+  const resultError = result?.error ? t(SETTINGS_ERROR_KEYS[result.error] ?? "reservationSettings.error.saveFailed") : "";
   return <s-page heading={t("reservationSettings.heading")}><BackAction to="/app/reservations" label={t("reservationSettings.back")} parent={t("reservationSettings.backParent")} /><div className="Admin-body"><ReservationNav selected="settings" /><ReservationScopeAccess onError={setScopeError} />
     {resultError || scopeError ? <StatusBanner tone="critical" heading={t("reservationSettings.errorHeading")}>{resultError || scopeError}</StatusBanner> : null}
     <Form method="post"><SaveBar status={result?.ok ? result.saved : undefined} failed={result?.ok === false} />
