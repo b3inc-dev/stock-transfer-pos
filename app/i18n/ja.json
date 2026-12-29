@@ -37,6 +37,7 @@
   "historyDetail.headingOutbound": "出庫履歴詳細",
   "historyDetail.headingInbound": "入庫履歴詳細",
   "historyDetail.back": "入出庫へ戻る",
+  "historyDetail.backParent": "入出庫",
   "historyDetail.info": "履歴情報",
   "historyDetail.origin": "出庫元: {{name}}",
   "historyDetail.destination": "入庫先: {{name}}",

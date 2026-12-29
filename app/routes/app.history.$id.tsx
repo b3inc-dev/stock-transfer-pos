@@ -195,7 +195,7 @@ export default function HistoryDetailPage() {
   return (
     <s-page heading={transfer.type === "outbound" ? t("historyDetail.headingOutbound") : t("historyDetail.headingInbound")}>
       {/* 下の階層の画面なので、画面の中の左上に「←」を出す（UI ルール v1.1 3章） */}
-      <BackAction to="/app/history" label={t("historyDetail.back")} />
+      <BackAction to="/app/history" label={t("historyDetail.back")} parent={t("historyDetail.backParent")} />
       <s-scroll-box padding="base">
         <s-stack gap="base">
           {/* 履歴情報 */}

@@ -37,6 +37,7 @@
   "historyDetail.headingOutbound": "Outbound transfer details",
   "historyDetail.headingInbound": "Inbound transfer details",
   "historyDetail.back": "Back to transfers",
+  "historyDetail.backParent": "Transfers",
   "historyDetail.info": "Transfer information",
   "historyDetail.origin": "Origin: {{name}}",
   "historyDetail.destination": "Destination: {{name}}",
