@@ -97,7 +97,6 @@
   "reservationPrivacy.deleteConfirm": "連絡先を削除しますか",
   "reservationPrivacy.deleteMessage": "この取置の氏名・電話番号・顧客との紐付けを削除します。在庫と終了履歴は残ります。",
   "reservationPrivacy.row": "{{id}}・{{location}}",
-  "shell.loading": "読み込み中…",
   "shell.locationMismatch.heading": "ロケーション数がプランと一致していません。",
   "shell.locationMismatch.body": "現在のプランは{{max}}ロケーションまでです。ストアのロケーション数（{{count}}）に合ったプランに変更するまで、設定・在庫・入出庫などの機能をご利用いただけません。",
   "shell.locationMismatch.action": "料金プランで変更する",
