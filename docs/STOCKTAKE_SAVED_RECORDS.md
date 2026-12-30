@@ -65,3 +65,18 @@
 - 棚卸ごとキャンセルして、そのグループを新しい棚卸で数え直す（キャンセルは在庫を書かない。ただし確定の記録があるグループは、`saveOnly` も含めて「完了」の扱いのまま残り、棚卸は「完了」になる。在庫は数え直しの確定で直る）
 - 本番のデータを直す道具を別に作る（`saveOnly` のグループの `groupItems` を `savedGroupItems` に移すだけ。在庫は書かない。新しい PR・読むだけの結果を見てから）
 - 件数が少なければ、その店に POS か管理画面でそのグループを数え直して確定してもらう…は、確定済みに見えるので今の画面ではできない（上の 2 つのどちらかが先に要る）
+
+## 6. リリースの順番（main と POS の拡張）
+
+管理画面（main → Render）と POS の拡張（`npm run deploy:inhouse`）は別々に出る。この PR の「保存した記録」は両方の形を変えるので、**main に入れた夜のうちに deploy:inhouse まで出す**（別の承認）。
+
+- 新しい形では、保存した記録（`savedGroupItems`）を棚卸の本体（`countMeta`）から外し、パートの中だけに置く（`splitCountIntoParts`）。
+- main の今の POS（`extensions/stock-transfer-stocktake/src/screens/stocktake/stocktakeApi.js`）の `mergeCountParts` は、パートの `savedGroupItems` を読まない。そのため、**main だけ入って POS が古いあいだに POS が棚卸を書くと、管理画面で「保存」した記録が消える**（在庫は動かない。確定の記録 `groupItems` は残る）。
+- 古い POS の確定は、そのグループの保存した記録を消さない（新しい POS は `mergePendingCompleteIntoCounts` で消す）。消えずに残っても、管理画面は確定済みのグループを確定の記録で出すので、表示が戻ることはない（推測。開発ストアで確かめる）。
+
+やること:
+1. main に入れる夜は、閉店後（POS で棚卸をしない時間）にする。
+2. main のあとすぐ `npm run deploy:inhouse`（同じ夜。別の承認）。
+3. そのあいだ管理画面で棚卸の「保存」をしない。
+
+公開版（`npm run deploy:public`）も、公開版の main の配備と同じ日に出す。
