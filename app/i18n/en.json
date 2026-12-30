@@ -106,7 +106,7 @@
   "outboundRequestSettings.saved": "Saved",
   "outboundRequestSettings.saveFailedHeading": "Couldn't save",
   "outboundRequestSettings.error.stale": "The settings were changed. Reload the page.",
-  "outboundRequestSettings.error.saveFailed": "Couldn't save",
+  "outboundRequestSettings.error.saveFailed": "Try again.",
   "outboundRequestSettings.under": "Shipping less than requested",
   "outboundRequestSettings.over": "Shipping more than requested",
   "outboundRequestSettings.extra": "Adding SKUs not in the request",
@@ -138,5 +138,6 @@
   "receipts.printer.mcp31lb_58": "Fix 58mm horizontal squeeze and cut-off right edge (checked on MCP31LB)",
   "receipts.outboundTitle": "Transfer request slip printing",
   "receipts.outboundDescription": "Prints the saved request from the POS details screen.",
-  "receipts.paperNote": "You can save separate formats for 58mm and 80mm. Products, quantities and slip details are always printed."
+  "receipts.paperNote": "You can save separate formats for 58mm and 80mm. Products, quantities and slip details are always printed.",
+  "outboundRequestSettings.error.invalid": "Check the reason settings."
 }

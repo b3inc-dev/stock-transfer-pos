@@ -106,7 +106,7 @@
   "outboundRequestSettings.saved": "保存しました",
   "outboundRequestSettings.saveFailedHeading": "保存できませんでした",
   "outboundRequestSettings.error.stale": "設定が変更されました。読み直してください",
-  "outboundRequestSettings.error.saveFailed": "保存できませんでした",
+  "outboundRequestSettings.error.saveFailed": "もう一度お試しください。",
   "outboundRequestSettings.under": "過少出庫",
   "outboundRequestSettings.over": "過剰出庫",
   "outboundRequestSettings.extra": "依頼にないSKUの追加",
@@ -138,5 +138,6 @@
   "receipts.printer.mcp31lb_58": "58mmの横縮み・右端欠けを補正（MCP31LBで確認）",
   "receipts.outboundTitle": "出庫依頼書の印刷設定",
   "receipts.outboundDescription": "保存済みの依頼内容を、POSの詳細画面から印刷します。",
-  "receipts.paperNote": "58mm と 80mm で別々の書式を保存できます。商品・数量と伝票の情報は、いつも印字されます。"
+  "receipts.paperNote": "58mm と 80mm で別々の書式を保存できます。商品・数量と伝票の情報は、いつも印字されます。",
+  "outboundRequestSettings.error.invalid": "理由の設定を確認してください"
 }
