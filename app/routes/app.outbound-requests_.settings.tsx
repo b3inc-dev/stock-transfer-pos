@@ -9,9 +9,10 @@ import { requestReturnTo } from "../utils/outbound-request-view";
 import { useI18n } from "../i18n/I18nProvider";
 
 // サーバーは理由のコードを返し、画面で辞書の文にする（i18n ②-9）。知らないコードは保存の失敗の文。
-type PolicyError = "" | "stale" | "saveFailed";
+type PolicyError = "" | "stale" | "invalid" | "saveFailed";
 const POLICY_ERROR_KEYS: Record<Exclude<PolicyError, "">, string> = {
   stale: "outboundRequestSettings.error.stale",
+  invalid: "outboundRequestSettings.error.invalid",
   saveFailed: "outboundRequestSettings.error.saveFailed",
 };
 const policyErrorKey = (code: string) =>
@@ -27,9 +28,11 @@ export async function action({ request }: ActionFunctionArgs) {
     await saveRequestPolicy(session.shop, Number(form.get("version")), { ...current.policy, allowUnder: form.get("allowUnder") === "1", allowOver: form.get("allowOver") === "1", allowExtra: form.get("allowExtra") === "1", underReason: form.get("underReason"), overReason: form.get("overReason"), extraReason: form.get("extraReason") });
     return data({ ok: true, error: "" as PolicyError, saved: Date.now() });
   } catch (error) {
-    // 版がずれたとき（saveRequestPolicy の 409）だけ「読み直して」の文。ほかは保存の失敗の文。
-    const stale = error instanceof Error && (error as Error & { status?: number }).status === 409;
-    return data({ ok: false, error: (stale ? "stale" : "saveFailed") as PolicyError, saved: 0 }, { status: 409 });
+    // 版がずれたとき（saveRequestPolicy の 409）は「読み直して」、形のおかしい入力（normalizeOutboundRequestPolicy）は
+    // 「理由の設定を確認」、ほかは保存の失敗の文（#215 見直し P3）。この画面が送る形で起きうる検査は理由の選択だけ。
+    const detail = error instanceof Error ? (error as Error & { status?: number; code?: string }) : null;
+    const code: PolicyError = detail?.status === 409 ? "stale" : detail?.code === "OUTBOUND_VALIDATION" ? "invalid" : "saveFailed";
+    return data({ ok: false, error: code, saved: 0 }, { status: 409 });
   }
 }
 export default function RequestSettings() {

@@ -21,7 +21,9 @@ test("移す前の日本語と同じ（出庫依頼の設定）", () => {
     saved: "保存しました",
     saveFailedHeading: "保存できませんでした",
     "error.stale": "設定が変更されました。読み直してください",
-    "error.saveFailed": "保存できませんでした",
+    // 見出しと同じ文にならないよう本文は「もう一度お試しください。」（#215 見直し P3）
+    "error.saveFailed": "もう一度お試しください。",
+    "error.invalid": "理由の設定を確認してください",
     under: "過少出庫",
     over: "過剰出庫",
     extra: "依頼にないSKUの追加",
@@ -41,6 +43,7 @@ test("移す前の日本語と同じ（出庫依頼の設定）", () => {
   }
   // 「読み直して」の文はサーバーの 409 と同じ
   assert.ok(server.includes(`"${before["error.stale"]}", 409`));
+  assert.notEqual(ja("outboundRequestSettings.error.saveFailed"), ja("outboundRequestSettings.saveFailedHeading"), "見出しと本文がちがう");
   assert.equal(enDict["outboundRequestSettings.backParent"], enDict["nav.outboundRequests"], "メニューと同じ英語");
 });
 
@@ -49,9 +52,12 @@ test("画面に日本語の文が残っていない", () => {
 });
 
 test("サーバーは理由のコード・409 だけ stale・知らないコードは保存の失敗の文", () => {
-  const codes = [...src.matchAll(/"(\w+)"\) as PolicyError|\? "(\w+)" : "(\w+)"\) as PolicyError/g)].flatMap((m) => m.slice(1).filter(Boolean)).sort();
-  assert.deepEqual(codes, ["saveFailed", "stale"]);
-  assert.match(src, /\.status === 409/);
+  const line = src.split("\n").find((l) => l.includes("const code: PolicyError ="));
+  const codes = [...line.matchAll(/"(\w+)"/g)].map((m) => m[1]).filter((c) => c !== "OUTBOUND_VALIDATION").sort();
+  assert.deepEqual(codes, ["invalid", "saveFailed", "stale"]);
+  assert.match(src, /detail\?\.status === 409 \? "stale" : detail\?\.code === "OUTBOUND_VALIDATION" \? "invalid" : "saveFailed"/);
+  // 「理由の設定を確認」は共通の検査の文と同じ
+  assert.ok(readFileSync("extensions/common/outboundRequests.js", "utf8").includes('throw invalid("理由の設定を確認してください")'));
   assert.match(src, /Record<Exclude<PolicyError, "">, string>/);
   assert.match(src, /: "outboundRequestSettings\.error\.saveFailed";/);
   assert.match(src, /\{t\(policyErrorKey\(result\.error\)\)\}/);
