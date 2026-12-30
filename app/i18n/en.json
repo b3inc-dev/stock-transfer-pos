@@ -80,7 +80,7 @@
   "reservationScope.phoneNote": "Saved only when \"Also save to customer records\" is chosen at the counter. Without this permission, you can still enter the reservation contact. The public app also needs Shopify's approval to use customer data.",
   "reservationPrivacy.heading": "Reservations",
   "reservationPrivacy.deleted": "Contact deleted",
-  "reservationPrivacy.loading": "Loading.",
+  "reservationPrivacy.loading": "Loading…",
   "reservationPrivacy.loadFailed": "Couldn't load customer data",
   "reservationPrivacy.loadFailedBody": "Refresh the page and try again.",
   "reservationPrivacy.deleteFailedHeading": "Couldn't delete the contact",
@@ -96,5 +96,9 @@
   "reservationPrivacy.delete": "Delete contact",
   "reservationPrivacy.deleteConfirm": "Delete this contact?",
   "reservationPrivacy.deleteMessage": "Deletes this reservation's name, phone number and customer link. Inventory and the ended history are kept.",
-  "reservationPrivacy.row": "{{id}} · {{location}}"
+  "reservationPrivacy.row": "{{id}} · {{location}}",
+  "shell.loading": "Loading…",
+  "shell.locationMismatch.heading": "Your location count doesn't match your plan.",
+  "shell.locationMismatch.body": "Your current plan covers up to {{max}} locations. Until you change to a plan that fits your store's location count ({{count}}), settings, inventory, transfers and other features aren't available.",
+  "shell.locationMismatch.action": "Change plan"
 }
