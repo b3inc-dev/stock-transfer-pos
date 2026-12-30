@@ -17,13 +17,13 @@ import { accessForShopPlan, fallbackShopPlan, getShopPlan } from "../utils/shop-
 import { featureForAdminPath } from "../../extensions/common/planAccess.js";
 import { I18nProvider, useI18n } from "../i18n/I18nProvider";
 import type { TranslationVars } from "../i18n/translate";
+import { pickAppLocale } from "../i18n/translate";
 
 /** App は I18nProvider の外なので、殻の文は中で t を使う小さい部品で出す（i18n ②-8）。 */
 function ShellText({ k, vars }: { k: string; vars?: TranslationVars }) {
   const { t } = useI18n();
   return <>{t(k, vars)}</>;
 }
-import { pickAppLocale } from "../i18n/translate";
 
 export type { ShopPlan, ShopPlanFeatures } from "../utils/shop-plan.server";
 
@@ -139,7 +139,7 @@ export default function App() {
             boxShadow: "0 2px 8px rgba(0,0,0,0.15)",
           }}
         >
-          <ShellText k="shell.loading" />
+          <ShellText k="common.loading" />
         </div>
       )}
       {/* ホーム・設定・機能メニュー・料金プラン（最後） */}

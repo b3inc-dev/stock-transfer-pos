@@ -97,7 +97,6 @@
   "reservationPrivacy.deleteConfirm": "Delete this contact?",
   "reservationPrivacy.deleteMessage": "Deletes this reservation's name, phone number and customer link. Inventory and the ended history are kept.",
   "reservationPrivacy.row": "{{id}} · {{location}}",
-  "shell.loading": "Loading…",
   "shell.locationMismatch.heading": "Your location count doesn't match your plan.",
   "shell.locationMismatch.body": "Your current plan covers up to {{max}} locations. Until you change to a plan that fits your store's location count ({{count}}), settings, inventory, transfers and other features aren't available.",
   "shell.locationMismatch.action": "Change plan",
