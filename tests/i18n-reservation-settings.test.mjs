@@ -30,7 +30,7 @@ test("サーバーは失敗を理由のコードで返し、画面で辞書の�
   assert.match(src, /error: "invalidDays" as SettingsError/);
   assert.match(src, /error: "saveFailed" as SettingsError/);
   // ②-6 で知らないコードは saveFailed の文にした（tests/i18n-reservation-scope.test.mjs）
-  assert.match(src, /const resultError = result\?\.error \? t\(SETTINGS_ERROR_KEYS\[result\.error\] \?\? "reservationSettings\.error\.saveFailed"\) : "";/);
+  assert.match(src, /const resultError = result\?\.error \? t\(settingsErrorKey\(result\.error\)\) : "";/);
 });
 
 test("英語がある", () => {
