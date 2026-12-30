@@ -15,7 +15,7 @@ import type { InventoryCountLike, InventoryCountEntryLike, InputLikeEvent } from
 import type { GraphQLUserError } from "../types/graphql-responses";
 import { adminPlanRedirect } from "../utils/plan-gate.server";
 import { COUNT_VERSION_CONFLICT_MESSAGE, precheckCountsVersion, saveCountAfterInventoryWrite } from "../utils/stocktake-save-after-inventory";
-import { countIdKey, mergeGroupItemsForWrite } from "../utils/stocktake-group-items-merge";
+import { idKey, mergeGroupItemsForWrite } from "../utils/stocktake-group-items-merge";
 import { clearedSavedRow, isConfirmedGroup, itemsOf, mergeSavedRows, planConfirmAll, removeGroups, savedMapOf, savedQuantity, setGroup as setSavedGroup } from "../utils/stocktake-saved-items";
 import { UNENTERED_MODE_FIELD, isUnenteredQuantity, itemsToWriteInventory, normalizeStocktakeItems, readUnenteredMode, resolveStoredUnentered, summarizeUnentered, type UnenteredMode } from "../utils/stocktake-unentered";
 import { StocktakeConfirmDialog } from "../components/stocktake-confirm-dialog";
@@ -837,8 +837,8 @@ export type WriteInventoryCountsChunkedOptions = {
   session?: { shop: string; accessToken: string } | null;
   /** 渡すと初回の readInventoryCountsChunked をスキップしてこれを使う（修復時に必須） */
   existingCounts?: InventoryCount[] | null;
-  /** 最新の記録を読み直してこの棚卸だけ書き換えた記録の ID。groupItems を前の記録と混ぜずにそのまま書く（取り消しが戻らないように） */
-  authoritativeCountIds?: string[] | null;
+  /** 取り消しで消すグループ（棚卸の ID → グループの ID）。前の記録と混ぜたあとで、このグループだけ groupItems から消す（stocktake-group-items-merge.ts） */
+  removedGroupIdsByCount?: Record<string, string[]> | null;
 };
 
 /**
@@ -889,7 +889,7 @@ export async function writeInventoryCountsChunked(
       userErrors: [{ message: "他の操作でデータが更新されています。画面を再読み込みしてから再度お試しください。" }],
     };
   }
-  const merged = mergeExistingNonBlank(Array.isArray(counts) ? counts : [], existing, new Set((options?.authoritativeCountIds ?? []).map(countIdKey)));
+  const merged = mergeExistingNonBlank(Array.isArray(counts) ? counts : [], existing, options?.removedGroupIdsByCount ?? {});
   const withNames = ensureCountNamesOnCounts(merged);
   const arr = filterInvalidCountsBeforeWrite(withNames);
   try {
@@ -2225,7 +2225,7 @@ async function updateNextNumberAndBackupAfterAppend(
  * 空白の件について、既存ストレージの値を補完する。何らかのアクション・表示・読み込み・確定時に
  * 空白で上書きされて「IDだけ残った」レコードが増えるのを防ぐ。
  */
-function mergeExistingNonBlank(counts: InventoryCount[], existing: InventoryCount[], authoritativeIds: Set<string> = new Set()): InventoryCount[] {
+function mergeExistingNonBlank(counts: InventoryCount[], existing: InventoryCount[], removedGroupIdsByCount: Record<string, string[]> = {}): InventoryCount[] {
   if (!Array.isArray(counts) || counts.length === 0) return counts;
   if (!Array.isArray(existing) || existing.length === 0) return counts;
   const existingById = new Map<string, InventoryCount>();
@@ -2253,8 +2253,8 @@ function mergeExistingNonBlank(counts: InventoryCount[], existing: InventoryCoun
     if ((!Array.isArray(out.productGroupNames) || out.productGroupNames.length === 0) && exPgNames) out.productGroupNames = ex.productGroupNames;
     const exHasGroupItems = ex.groupItems && typeof ex.groupItems === "object" && Object.keys(ex.groupItems).length > 0;
     // ✅ 1グループだけ更新したときに他グループを消さない（既存をベースに payload で上書き）。
-    // ただし最新を読み直して書き換えた記録（確定・取り消し）はそのまま使う（取り消したグループが戻らないように・stocktake-group-items-merge.ts）
-    const mergedGroupItems = mergeGroupItemsForWrite(out.groupItems, ex.groupItems, authoritativeIds.has(countIdKey(id)));
+    // 取り消しで消すグループだけは、混ぜたあとで消す（取り消したグループが戻らないように・stocktake-group-items-merge.ts）
+    const mergedGroupItems = mergeGroupItemsForWrite(out.groupItems, ex.groupItems, removedGroupIdsByCount[idKey(id)] ?? []);
     if (mergedGroupItems !== undefined) out.groupItems = mergedGroupItems as typeof out.groupItems;
     const hasItems = Array.isArray(out.items) && out.items.length > 0;
     const exItems = Array.isArray(ex.items) && ex.items.length > 0;
@@ -4758,13 +4758,15 @@ async function handleInventoryCountAction({ request }: ActionFunctionArgs, meta:
   // 前は在庫を書いたあとで版を比べていたので、版が合わないと在庫だけ動いて下書きのまま残った（2026-12-26）
   const precheckVersionBeforeInventory = () =>
     precheckCountsVersion(expectedVersionNum, () => getInventoryCountsVersion(admin));
-  const saveCountAfterInventory = (countId: string, apply: (c: InventoryCount) => InventoryCount) =>
+  // removedGroupIds: 取り消しで消すグループ。書く直前に読み直した記録と混ぜたあとで消す（#219）
+  const saveCountAfterInventory = (countId: string, apply: (c: InventoryCount) => InventoryCount, removedGroupIds: string[] = []) =>
     saveCountAfterInventoryWrite<InventoryCount>({
       countId,
       counts: inventoryCounts,
       expectedVersion: expectedVersionNum,
       apply,
-      write: (counts, version) => writeInventoryCountsChunked(admin, counts, ownerId, version, { authoritativeCountIds: [countId] }),
+      write: (counts, version) =>
+        writeInventoryCountsChunked(admin, counts, ownerId, version, removedGroupIds.length > 0 ? { removedGroupIdsByCount: { [idKey(countId)]: removedGroupIds } } : null),
       reread: async () => {
         const version = await getInventoryCountsVersion(admin);
         const counts = await readInventoryCountsChunked(admin);
@@ -4928,7 +4930,7 @@ async function handleInventoryCountAction({ request }: ActionFunctionArgs, meta:
       const allDone = allIds.every((id) => getGroupItemsByKey(groupItemsMap as Record<string, unknown[]>, id).length > 0);
       return { ...c, groupItems: groupItemsMap, savedGroupItems: savedAfter, status: allDone ? "completed" : "in_progress", completedAt: allDone ? new Date().toISOString() : undefined } as InventoryCount;
     };
-    const { userErrors } = await saveCountAfterInventory(countId, applyReset);
+    const { userErrors } = await saveCountAfterInventory(countId, applyReset, [groupId]);
     if (userErrors.length) return { ok: false, error: userErrors.map((e) => e.message).join(" / ") as const };
     invalidateIncompleteGroupProductsCacheForCount(session?.shop ?? "", countId);
     return { ok: true };
@@ -5102,7 +5104,8 @@ async function handleInventoryCountAction({ request }: ActionFunctionArgs, meta:
     }
     const applyResetAll = (c: InventoryCount): InventoryCount =>
       ({ ...c, groupItems: {}, savedGroupItems: {}, status: "in_progress" as const, completedAt: undefined }) as InventoryCount;
-    const { userErrors } = await saveCountAfterInventory(countId, applyResetAll);
+    // 消すのは、この操作の始めに確定済みだったグループ（在庫を戻した分）。その間に POS が確定した別のグループは残す
+    const { userErrors } = await saveCountAfterInventory(countId, applyResetAll, Object.keys(groupItemsMap));
     if (userErrors.length) return { ok: false, error: userErrors.map((e) => e.message).join(" / ") as const };
     invalidateIncompleteGroupProductsCacheForCount(session?.shop ?? "", countId);
     return { ok: true };

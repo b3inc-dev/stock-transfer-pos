@@ -1,46 +1,57 @@
 /* eslint-env node, es2020 */
 // 管理画面の棚卸の「取り消し」が記録に残るか（mergeExistingNonBlank で消したグループが戻っていた）。
+// #219 見直し P2: 丸ごと置きかえず、前の記録と混ぜたあとで「消すグループの ID」だけ消す。
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
-import { countIdKey, mergeGroupItemsForWrite } from "../app/utils/stocktake-group-items-merge.ts";
+import { idKey, mergeGroupItemsForWrite } from "../app/utils/stocktake-group-items-merge.ts";
 
-const previous = { g1: [{ q: 1 }], g2: [{ q: 2 }] };
+const previous = { "gid://shopify/G/1": [{ q: 1 }], "gid://shopify/G/2": [{ q: 2 }] };
 
-test("取り消し（そのまま正しい記録）: 1 グループ消したら戻らない", () => {
-  assert.deepEqual(Object.keys(mergeGroupItemsForWrite({ g2: [{ q: 2 }] }, previous, true)), ["g2"]);
+test("このグループの取り消し: 消したグループは戻らない・ほかは残る", () => {
+  const sent = { "gid://shopify/G/2": [{ q: 2 }] };
+  assert.deepEqual(Object.keys(mergeGroupItemsForWrite(sent, previous, ["gid://shopify/G/1"])), ["gid://shopify/G/2"]);
+  // ID の形がちがっても（数字だけ）消せる
+  assert.deepEqual(Object.keys(mergeGroupItemsForWrite(sent, previous, ["1"])), ["gid://shopify/G/2"]);
 });
 
-test("全部の取り消し（groupItems: {}）も戻らない", () => {
-  assert.deepEqual(mergeGroupItemsForWrite({}, previous, true), {});
+test("すべての取り消し（{} を送る）: 始めに確定済みだったグループだけ消す", () => {
+  assert.deepEqual(mergeGroupItemsForWrite({}, previous, Object.keys(previous)), {});
+  // その間に POS が確定したグループ（書く直前の記録にだけある）は残る
+  const withPos = { ...previous, "gid://shopify/G/3": [{ q: 3 }] };
+  assert.deepEqual(Object.keys(mergeGroupItemsForWrite({}, withPos, Object.keys(previous))), ["gid://shopify/G/3"]);
 });
 
-test("ほかの書き込みは前のとおり混ぜる（一覧の軽い記録・1 グループだけ送る）", () => {
-  assert.deepEqual(Object.keys(mergeGroupItemsForWrite({ g2: [{ q: 9 }] }, previous, false)).sort(), ["g1", "g2"]);
-  assert.deepEqual(mergeGroupItemsForWrite({ g2: [{ q: 9 }] }, previous, false).g2, [{ q: 9 }]);
-  assert.equal(mergeGroupItemsForWrite(undefined, previous, false), previous);
-  assert.equal(mergeGroupItemsForWrite({}, previous, false), previous);
-  // そのまま正しい記録でも、groupItems が無い・形が違うときは前を残す
-  assert.equal(mergeGroupItemsForWrite(undefined, previous, true), previous);
-  assert.equal(mergeGroupItemsForWrite(true, previous, true), previous);
+test("読み取りが欠けた記録で取り消しても、欠けたグループは書く直前の記録で補われる", () => {
+  // 操作の始めの読み取りで G/2 が欠けていた（チャンクを飛ばした）→ 送る記録に G/2 が無い
+  const latest = { ...previous, "gid://shopify/G/4": [{ q: 4 }] };
+  const sent = {};
+  assert.deepEqual(Object.keys(mergeGroupItemsForWrite(sent, latest, ["gid://shopify/G/1"])).sort(), ["gid://shopify/G/2", "gid://shopify/G/4"]);
 });
 
-test("確定（そのまま正しい記録にグループを足す）は送った形のまま", () => {
-  const sent = { ...previous, g3: [{ q: 3 }] };
-  assert.deepEqual(mergeGroupItemsForWrite(sent, previous, true), sent);
+test("ほかの書き込みは前のとおり混ぜる（消す ID なし）", () => {
+  const out = mergeGroupItemsForWrite({ "gid://shopify/G/2": [{ q: 9 }] }, previous);
+  assert.deepEqual(Object.keys(out).sort(), Object.keys(previous).sort());
+  assert.deepEqual(out["gid://shopify/G/2"], [{ q: 9 }]);
+  assert.equal(mergeGroupItemsForWrite(undefined, previous), previous);
+  assert.equal(mergeGroupItemsForWrite({}, previous), previous);
+  assert.equal(mergeGroupItemsForWrite(true, previous), previous);
 });
 
 test("ID は gid と数字を同じに見る", () => {
-  assert.equal(countIdKey("gid://shopify/X/123"), "123");
-  assert.equal(countIdKey("123"), "123");
+  assert.equal(idKey("gid://shopify/X/123"), "123");
+  assert.equal(idKey("123"), "123");
 });
 
-test("確定・取り消しの保存（saveCountAfterInventory）だけがそのまま正しい記録として書く", () => {
+test("取り消し 2 つだけが消す ID を渡す・確定は渡さない", () => {
   const src = readFileSync("app/routes/app.inventory-count.tsx", "utf8");
-  assert.match(src, /write: \(counts, version\) => writeInventoryCountsChunked\(admin, counts, ownerId, version, \{ authoritativeCountIds: \[countId\] \}\)/);
-  assert.equal((src.match(/authoritativeCountIds: \[/g) || []).length, 1);
-  assert.match(src, /mergeExistingNonBlank\(Array\.isArray\(counts\) \? counts : \[\], existing, new Set\(\(options\?\.authoritativeCountIds \?\? \[\]\)\.map\(countIdKey\)\)\)/);
-  assert.match(src, /mergeGroupItemsForWrite\(out\.groupItems, ex\.groupItems, authoritativeIds\.has\(countIdKey\(id\)\)\)/);
+  assert.match(src, /saveCountAfterInventory\(countId, applyReset, \[groupId\]\)/);
+  assert.match(src, /saveCountAfterInventory\(countId, applyResetAll, Object\.keys\(groupItemsMap\)\)/);
+  assert.match(src, /saveCountAfterInventory\(countId, applyConfirm\);/);
+  assert.match(src, /saveCountAfterInventory\(countId, applyConfirmAll\);/);
+  assert.match(src, /removedGroupIds\.length > 0 \? \{ removedGroupIdsByCount: \{ \[idKey\(countId\)\]: removedGroupIds \} \} : null/);
+  assert.match(src, /mergeGroupItemsForWrite\(out\.groupItems, ex\.groupItems, removedGroupIdsByCount\[idKey\(id\)\] \?\? \[\]\)/);
+  assert.ok(!src.includes("authoritativeCountIds"), "丸ごと置きかえはやめた");
   // 完了・キャンセルの記録を守る決まりは前のまま
   assert.match(src, /if \(ex\.status === "completed" \|\| ex\.status === "cancelled"\) \{\n\s+if \(out\.status !== "completed" && out\.status !== "cancelled"\) \{/);
 });
