@@ -80,7 +80,7 @@
   "reservationScope.phoneNote": "Saved only when \"Also save to customer records\" is chosen at the counter. Without this permission, you can still enter the reservation contact. The public app also needs Shopify's approval to use customer data.",
   "reservationPrivacy.heading": "Reservations",
   "reservationPrivacy.deleted": "Contact deleted",
-  "reservationPrivacy.loading": "Loading.",
+  "reservationPrivacy.loading": "Loading…",
   "reservationPrivacy.loadFailed": "Couldn't load customer data",
   "reservationPrivacy.loadFailedBody": "Refresh the page and try again.",
   "reservationPrivacy.deleteFailedHeading": "Couldn't delete the contact",
