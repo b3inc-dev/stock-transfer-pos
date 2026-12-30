@@ -1,12 +1,14 @@
 import { useLocation } from "react-router";
 import { GuardedLink } from "./admin-ui";
+import { useI18n } from "../i18n/I18nProvider";
 
 export function ReservationNav({ selected }: { selected: "settings" | "receipt" | "customers" | "history" }) {
   const { search } = useLocation();
+  const { t } = useI18n();
   const items = [
-    { key: "settings", label: "設定", path: "/app/reservations/settings" },
-    { key: "customers", label: "顧客データ", path: "/app/reservations/customer-data" },
-    { key: "history", label: "履歴", path: "/app/reservations" },
+    { key: "settings", label: t("reservationNav.settings"), path: "/app/reservations/settings" },
+    { key: "customers", label: t("reservationNav.customers"), path: "/app/reservations/customer-data" },
+    { key: "history", label: t("reservationNav.history"), path: "/app/reservations" },
   ];
   // Keep embedded-app context, but do not carry history pagination into other sections.
   const params = new URLSearchParams(search);
@@ -39,7 +41,7 @@ export function ReservationNav({ selected }: { selected: "settings" | "receipt" 
 .Reservation-row p {margin:0;}
 .Reservation-row-end {text-align:right;}
 @media(max-width:767px){.Reservation-history{grid-template-columns:minmax(0,1fr);}.Reservation-tabs{padding-inline:0;}}
-`}</style><nav className="Reservation-tabs" aria-label="取置のメニュー">{items.map(item =>
+`}</style><nav className="Reservation-tabs" aria-label={t("reservationNav.label")}>{items.map(item =>
     <GuardedLink key={item.key} to={item.path + suffix} className={selected === item.key ? "is-active" : undefined} aria-current={selected === item.key ? "page" : undefined}>{item.label}</GuardedLink>
   )}</nav></>;
 }

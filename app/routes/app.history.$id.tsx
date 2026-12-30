@@ -7,6 +7,7 @@ import { authenticate } from "../shopify.server";
 import { withGraphQLRetry } from "../utils/graphql-with-retry";
 import type { TransferLineItem } from "../types";
 import { boundary } from "@shopify/shopify-app-react-router/server";
+import { useI18n } from "../i18n/I18nProvider";
 
 export async function loader({ request, params }: LoaderFunctionArgs) {
   try {
@@ -185,27 +186,30 @@ export function ErrorBoundary() {
 
 export default function HistoryDetailPage() {
   const { transfer, lineItems } = useLoaderData<typeof loader>();
+  const { t } = useI18n();
 
   const date = transfer.dateCreated
     ? new Date(transfer.dateCreated).toISOString().split("T")[0]
     : "";
 
   return (
-    <s-page heading={`${transfer.type === "outbound" ? "出庫" : "入庫"}履歴詳細`}>
+    <s-page heading={transfer.type === "outbound" ? t("historyDetail.headingOutbound") : t("historyDetail.headingInbound")}>
       {/* 下の階層の画面なので、画面の中の左上に「←」を出す（UI ルール v1.1 3章） */}
-      <BackAction to="/app/history" label="入出庫へ戻る" />
+      <BackAction to="/app/history" label={t("historyDetail.back")} parent={t("historyDetail.backParent")} />
       <s-scroll-box padding="base">
         <s-stack gap="base">
           {/* 履歴情報 */}
-          <s-section heading="履歴情報">
+          <s-section heading={t("historyDetail.info")}>
             <s-box padding="base">
               <s-stack gap="small">
                 <s-text type="strong">{transfer.name || transfer.id}</s-text>
                 <s-text color="subdued">
-                  {transfer.type === "outbound" ? "出庫元" : "入庫先"}: {transfer.locationName}
+                  {transfer.type === "outbound"
+                    ? t("historyDetail.origin", { name: transfer.locationName ?? "" })
+                    : t("historyDetail.destination", { name: transfer.locationName ?? "" })}
                 </s-text>
                 <s-text color="subdued">
-                  日付: {date}
+                  {t("historyDetail.date", { date })}
                 </s-text>
                 {transfer.status ? (
                   <div>
@@ -219,10 +223,10 @@ export default function HistoryDetailPage() {
           <s-divider />
 
           {/* 商品明細 */}
-          <s-section heading="商品明細">
+          <s-section heading={t("historyDetail.items")}>
             {lineItems.length === 0 ? (
               <s-box padding="base">
-                <s-text color="subdued">商品明細がありません</s-text>
+                <s-text color="subdued">{t("historyDetail.noItems")}</s-text>
               </s-box>
             ) : (
               <s-stack gap="none">
@@ -231,25 +235,25 @@ export default function HistoryDetailPage() {
                     <div style={{ padding: "12px" }}>
                       <s-stack gap="small">
                         <s-text type="strong">
-                          {item.title || "(商品名なし)"}
+                          {item.title || t("historyDetail.noTitle")}
                         </s-text>
                         {item.sku ? (
                           <s-text color="subdued">
-                            SKU: {item.sku}
+                            {t("historyDetail.sku", { sku: item.sku })}
                           </s-text>
                         ) : null}
                         {item.barcode ? (
                           <s-text color="subdued">
-                            JAN: {item.barcode}
+                            {t("historyDetail.barcode", { barcode: item.barcode })}
                           </s-text>
                         ) : null}
                         {(item.option1 || item.option2 || item.option3) ? (
                           <s-text color="subdued">
-                            オプション: {[item.option1, item.option2, item.option3].filter(Boolean).join(" / ")}
+                            {t("historyDetail.options", { options: [item.option1, item.option2, item.option3].filter(Boolean).join(" / ") })}
                           </s-text>
                         ) : null}
                         <s-text color="subdued">
-                          数量: {item.quantity}
+                          {t("historyDetail.quantity", { quantity: item.quantity ?? "" })}
                         </s-text>
                       </s-stack>
                     </div>

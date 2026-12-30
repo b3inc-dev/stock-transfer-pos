@@ -11,12 +11,20 @@ export type Translate = (key: string, vars?: TranslationVars) => string;
 
 const DICTIONARIES: Record<AppLocale, Record<string, string>> = { ja, en };
 
-/** "ja" / "ja-JP" → ja、"en-US" や "fr" → en、空や不明 → ja（今の表示を変えない） */
-export function resolveAppLocale(raw: string | null | undefined): AppLocale {
+/** 言語の形（"ja"・"ja-JP"・"en_US"・"zh-Hant-TW" など）のときだけ読む */
+const LOCALE_FORM = /^[a-z]{2,3}(?:[-_][a-z0-9]{2,8})*$/i;
+
+/** "ja" / "ja-JP" → ja、"en-US" や "fr" → en、空や言語の形でない値 → null（読めない） */
+export function parseAppLocale(raw: string | null | undefined): AppLocale | null {
   const s = String(raw ?? "").trim().toLowerCase();
-  if (!s) return "ja";
+  if (!s || !LOCALE_FORM.test(s)) return null;
   if (s === "ja" || s.startsWith("ja-") || s.startsWith("ja_")) return "ja";
   return "en";
+}
+
+/** 決め方 ① 無い・読めない → ja（今の表示を変えない）② ja 以外の言語 → en */
+export function resolveAppLocale(raw: string | null | undefined): AppLocale {
+  return parseAppLocale(raw) ?? "ja";
 }
 
 /** "{{count}} 件" の {{count}} を vars で置きかえる（Shopify の locales と同じ書き方）。vars に無い名前はそのまま残す。 */
@@ -49,8 +57,11 @@ export function pickAppLocale(
   urlLocale: string | null | undefined,
   sessionLocale: string | null | undefined,
 ): { locale: AppLocale | null; source: AppLocaleSource | null } {
-  if (String(urlLocale ?? "").trim()) return { locale: resolveAppLocale(urlLocale), source: "url" };
-  if (String(sessionLocale ?? "").trim()) return { locale: resolveAppLocale(sessionLocale), source: "session" };
+  // 読めない値は無いのと同じに扱い、次の出どころを見る（どれも読めなければ今の言語を保つ）
+  const fromUrl = parseAppLocale(urlLocale);
+  if (fromUrl) return { locale: fromUrl, source: "url" };
+  const fromSession = parseAppLocale(sessionLocale);
+  if (fromSession) return { locale: fromSession, source: "session" };
   return { locale: null, source: null };
 }
 

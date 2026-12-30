@@ -14,6 +14,8 @@ const names = (s) => [...String(s).matchAll(PLACEHOLDER)].map((m) => m[1]).sort(
 test("locale が無い・空・読めないときは日本語（今の表示のまま）", () => {
   for (const raw of [undefined, null, "", "  "]) assert.equal(resolveAppLocale(raw), "ja");
   for (const raw of ["ja", "JA", "ja-JP", "ja_JP"]) assert.equal(resolveAppLocale(raw), "ja");
+  // 言語の形でない値は読めない（英語にしない・#205 見直し P3）
+  for (const raw of ["!!!", "123", "e", "ja JP", "<script>", "english-language-please"]) assert.equal(resolveAppLocale(raw), "ja", raw);
 });
 
 test("ja 以外のスタッフの言語は英語", () => {
@@ -116,6 +118,9 @@ test("言語は URL の locale → セッションのスタッフの言語の順
   assert.deepEqual(pickAppLocale("", "ja-JP"), { locale: "ja", source: "session" });
   assert.deepEqual(pickAppLocale(null, undefined), { locale: null, source: null });
   assert.deepEqual(pickAppLocale("  ", ""), { locale: null, source: null });
+  // 読めない値は無いのと同じ：次の出どころへ。どれも読めなければ今の言語を保つ
+  assert.deepEqual(pickAppLocale("???", "en-US"), { locale: "en", source: "session" });
+  assert.deepEqual(pickAppLocale("???", "%%"), { locale: null, source: null });
 });
 
 test("画面側: サーバーが言語を知らない読み込みでは今の言語を保つ（最初は日本語）", () => {

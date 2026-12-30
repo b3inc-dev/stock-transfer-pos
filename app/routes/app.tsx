@@ -11,12 +11,19 @@ import { reservationPrivacyAvailable, reservationsEnabled } from "../utils/reser
 import { authenticate } from "../shopify.server";
 import { withGraphQLRetry } from "../utils/graphql-with-retry";
 import { isInventoryCountReadOnlySubmission } from "../utils/inventory-count-revalidation";
-import { AppNavBar } from "../components/AppNavBar";
+import { AppNavBar, AppSideNav } from "../components/AppNavBar";
 import type { ShopPlan } from "../utils/shop-plan.server";
 import { accessForShopPlan, fallbackShopPlan, getShopPlan } from "../utils/shop-plan.server";
 import { featureForAdminPath } from "../../extensions/common/planAccess.js";
-import { I18nProvider } from "../i18n/I18nProvider";
+import { I18nProvider, useI18n } from "../i18n/I18nProvider";
+import type { TranslationVars } from "../i18n/translate";
 import { pickAppLocale } from "../i18n/translate";
+
+/** App は I18nProvider の外なので、殻の文は中で t を使う小さい部品で出す（i18n ②-8）。 */
+function ShellText({ k, vars }: { k: string; vars?: TranslationVars }) {
+  const { t } = useI18n();
+  return <>{t(k, vars)}</>;
+}
 
 export type { ShopPlan, ShopPlanFeatures } from "../utils/shop-plan.server";
 
@@ -80,7 +87,6 @@ export default function App() {
   const { apiKey, locale, shopPlan, storeHandle, reservationsEnabled: showReservations, showReservationPrivacy, outboundRequestsEnabled: showOutboundRequests } = useLoaderData<typeof loader>();
   const navigation = useNavigation();
   const isLoading = navigation.state === "loading";
-  const { features, distribution } = shopPlan;
   const keepaliveIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   useEffect(() => {
@@ -133,28 +139,11 @@ export default function App() {
             boxShadow: "0 2px 8px rgba(0,0,0,0.15)",
           }}
         >
-          読み込み中…
+          <ShellText k="common.loading" />
         </div>
       )}
       {/* ホーム・設定・機能メニュー・料金プラン（最後） */}
-      {/* @ts-expect-error s-app-nav は App Bridge の Web コンポーネント */}
-      <s-app-nav>
-        {/* @ts-expect-error s-link は App Bridge の Web コンポーネント */}
-        <s-link href="/app" rel="home">ホーム</s-link>
-        {features.settings && <s-link href="/app/settings">設定</s-link>}
-        {features.inventoryInfo && <s-link href="/app/inventory-info">在庫情報</s-link>}
-        {features.history && <s-link href="/app/history">入出庫</s-link>}
-        {showOutboundRequests && features.outboundRequest && <s-link href="/app/outbound-requests">出庫依頼</s-link>}
-        {features.purchase && <s-link href="/app/purchase">仕入</s-link>}
-        {features.order && <s-link href="/app/order">発注</s-link>}
-        {features.loss && <s-link href="/app/loss">ロス</s-link>}
-        {features.stocktake && <s-link href="/app/inventory-count">棚卸</s-link>}
-        {((showReservations && features.reservation) || showReservationPrivacy) && <s-link href={showReservations && features.reservation ? "/app/reservations" : "/app/reservations/customer-data"}>取置</s-link>}
-        {features.adjustment && <s-link href="/app/adjustment">調整</s-link>}
-        {((showReservations && features.reservation) || (showOutboundRequests && features.outboundRequest)) && <s-link href="/app/receipts">レシート編集</s-link>}
-        {distribution === "public" && <s-link href="/app/plan">料金プラン</s-link>}
-      {/* @ts-expect-error s-app-nav 閉じタグ */}
-      </s-app-nav>
+      <AppSideNav shopPlan={shopPlan} showReservations={showReservations} showOutboundRequests={showOutboundRequests} showReservationPrivacy={showReservationPrivacy} />
       {/* 上部メニュー（s-app-nav が表示されない環境用・常に表示） */}
       <AppNavBar shopPlan={shopPlan} showReservations={showReservations} showOutboundRequests={showOutboundRequests} showReservationPrivacy={showReservationPrivacy} />
       {shopPlan.locationPlanMismatch && (
@@ -169,10 +158,10 @@ export default function App() {
             color: "#202223",
           }}
         >
-          <strong>ロケーション数がプランと一致していません。</strong>
+          <strong><ShellText k="shell.locationMismatch.heading" /></strong>
           <span style={{ marginLeft: "4px" }}>
-            現在のプランは{shopPlan.maxLocationsForPlan}ロケーションまでです。ストアのロケーション数（{shopPlan.locationsCount}）に合ったプランに変更するまで、設定・在庫・入出庫などの機能をご利用いただけません。
-            <a href="/app/plan" style={{ marginLeft: "8px", color: "#2c6ecb", fontWeight: 600 }}>料金プランで変更する</a>
+            <ShellText k="shell.locationMismatch.body" vars={{ max: shopPlan.maxLocationsForPlan ?? "", count: shopPlan.locationsCount }} />
+            <a href="/app/plan" style={{ marginLeft: "8px", color: "#2c6ecb", fontWeight: 600 }}><ShellText k="shell.locationMismatch.action" /></a>
           </span>
         </div>
       )}
