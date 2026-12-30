@@ -62,3 +62,7 @@ test("取置の期限のコードの表も型で止める（#212 見直し P3）
   assert.match(settings, /Record<Exclude<SettingsError, "">, string>/);
   assert.match(settings, /t\(settingsErrorKey\(result\.error\)\)/);
 });
+
+test("読み込み中の英語は共通の部品と同じ（#213 見直し P3）", () => {
+  assert.equal(en("reservationPrivacy.loading"), en("common.loading"));
+});
