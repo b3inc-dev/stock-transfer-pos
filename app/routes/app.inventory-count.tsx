@@ -4881,6 +4881,8 @@ async function handleInventoryCountAction({ request }: ActionFunctionArgs, meta:
     }
     const count = inventoryCounts.find((c) => String(c.id) === String(countId) || normalizeIdForMatch(c.id) === normalizeIdForMatch(countId));
     if (!count) return { ok: false, error: "棚卸が見つかりません" as const };
+    // 終わった棚卸は取り消さない（画面では出さないが、古い画面・直接の送信でも在庫を書かない・#219 見直し P3）
+    if (count.status === "completed" || count.status === "cancelled") return { ok: false, error: "この棚卸は終わっています。画面を読み直してください" as const };
     // 在庫を書く前に版を比べる。合わなければ在庫に触らずに止める（stocktake-save-after-inventory.ts）
     const versionCheck = await precheckVersionBeforeInventory();
     if (!versionCheck.ok) return { ok: false, error: versionCheck.error };
@@ -5067,6 +5069,8 @@ async function handleInventoryCountAction({ request }: ActionFunctionArgs, meta:
     if (!countId) return { ok: false, error: "countId は必須です" as const };
     const count = inventoryCounts.find((c) => String(c.id) === String(countId) || normalizeIdForMatch(c.id) === normalizeIdForMatch(countId));
     if (!count) return { ok: false, error: "棚卸が見つかりません" as const };
+    // 終わった棚卸は取り消さない（画面では出さないが、古い画面・直接の送信でも在庫を書かない・#219 見直し P3）
+    if (count.status === "completed" || count.status === "cancelled") return { ok: false, error: "この棚卸は終わっています。画面を読み直してください" as const };
     // 在庫を書く前に版を比べる。合わなければ在庫に触らずに止める（stocktake-save-after-inventory.ts）
     const versionCheck = await precheckVersionBeforeInventory();
     if (!versionCheck.ok) return { ok: false, error: versionCheck.error };
