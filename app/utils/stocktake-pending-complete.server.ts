@@ -49,7 +49,7 @@ export async function writePendingCompleteBackup(
   backup: PendingCompleteBackup | null
 ): Promise<{ ok: boolean; error?: string }> {
   const value = backup ? JSON.stringify(backup) : "{}";
-  const mutation = `#graphql mutation SetPendingComplete($metafields: [MetafieldsSetInput!]!) {
+  const mutation = `mutation SetPendingComplete($metafields: [MetafieldsSetInput!]!) {
     metafieldsSet(metafields: $metafields) { userErrors { message } }
   }`;
   try {
@@ -90,7 +90,7 @@ export async function writePendingCompleteBackup(
 export async function readPendingCompleteBackup(
   admin: AdminGraphql
 ): Promise<PendingCompleteBackup | null> {
-  const query = `#graphql query PendingComplete {
+  const query = `query PendingComplete {
     currentAppInstallation {
       metafield(namespace: "${STOCKTAKE_NS}", key: "${PENDING_COMPLETE_KEY}") { value }
     }
