@@ -1,15 +1,38 @@
 import { createHash, randomUUID } from "node:crypto";
 import database from "../db.server";
 import { ensureInventoryActivatedAtLocation } from "./ensure-inventory-activated-server";
-import { withGraphQLRetry } from "./graphql-with-retry";
+import { retryWhileIdempotencyConcurrent, withGraphQLRetry } from "./graphql-with-retry";
+import { buildIdempotencyKeyServer, classifyIdempotencyErrors, formatIdempotencyChunk } from "./idempotency-key.server";
 import { buildVariantSearchQuery } from "../../extensions/common/variantSearch.js";
 import { DEFAULT_OUTBOUND_REQUEST_POLICY, normalizeOutboundRequestPolicy, outboundQuantity, outboundChunks, validateOutboundActual, validOutboundDate } from "../../extensions/common/outboundRequests.js";
-import { OUTBOUND_READY_MUTATION, OUTBOUND_SHIPMENT_MUTATION, OUTBOUND_TRACKING_MUTATION, OUTBOUND_MARK_MUTATION } from "../../extensions/common/outboundTransferMutations.js";
+import { OUTBOUND_READY_IDEMPOTENT_MUTATION, OUTBOUND_SHIPMENT_IDEMPOTENT_MUTATION, OUTBOUND_TRACKING_MUTATION, OUTBOUND_MARK_MUTATION } from "../../extensions/common/outboundTransferMutations.js";
 import { shopCalendarDate } from "../../extensions/common/shopHistoryDate.js";
 
 export type RequestAdmin = { graphql: (query: string, options?: { variables?: Record<string, unknown> }) => Promise<Response> };
 export type RequestLine = { variantId: string; inventoryItemId: string; title: string; sku: string; barcode: string; quantity: number; productTitle?: string; variantTitle?: string; imageUrl?: string; requested?: number; reason?: string };
-type Progress = { chunk: number; stage: "prepare" | "transfer" | "shipment" | "tracking" | "mark" | "log"; flight: boolean; chunks: { transferId?: string; shipmentId?: string }[]; tracking: Record<string, string>; policyVersion: number; date: string };
+type Progress = { chunk: number; stage: "prepare" | "transfer" | "shipment" | "tracking" | "mark" | "log"; flight: boolean; chunks: { transferId?: string; shipmentId?: string }[]; tracking: Record<string, string>; policyVersion: number; date: string;
+  /** @idempotent の「回」。はっきり断られたあと（retryable）だけ増やす。キーは `"<chunk>:<stage>"`。無ければ 0（前の形の記録もそのまま読める） */
+  rounds?: Record<string, number> };
+
+const IDEMPOTENT_STAGES = new Set(["transfer", "shipment"]);
+const roundKey = (progress: Progress) => `${progress.chunk}:${progress.stage}`;
+
+/**
+ * 出庫依頼の Transfer・Shipment の作成に付ける @idempotent のキー（docs/IDEMPOTENT_MIGRATION.md 2 章の O）。
+ * 操作の ID は出庫を始めたときに保存した operationId（書く前に DB にある）。同じ段の送り直しは同じキー、
+ * はっきり断られて retryable になったあとは回が増えて新しいキー。
+ */
+export function outboundRequestIdempotencyKey(row: Pick<RequestRow, "shop" | "operationId">, progress: Progress, chunkCount: number) {
+  check(row.operationId, "出庫の記録を確認してください", 409);
+  return buildIdempotencyKeyServer({
+    shop: row.shop,
+    kind: "outbound_request",
+    operationId: row.operationId,
+    stage: progress.stage,
+    chunk: formatIdempotencyChunk(progress.chunk, chunkCount),
+    round: `r${progress.rounds?.[roundKey(progress)] ?? 0}`,
+  });
+}
 export type RequestRow = { id: string; shop: string; number: string; originId: string; originName: string; destinationId: string; destinationName: string; dueDate: string | null; note: string; lines: RequestLine[]; actualLines: RequestLine[]; status: string; version: number; owner: string | null; claimKey: string | null; operationId: string | null; execution: Progress | null; createdAt: Date; updatedAt: Date; error: string | null };
 type Variant = { id: string; displayName: string; title?: string; product?: { title: string }; image?: { url: string } | null; sku: string; barcode: string; inventoryItem: { id: string } };
 const asJson = (value: unknown) => JSON.parse(JSON.stringify(value));
@@ -201,9 +224,20 @@ export async function requestTransferSummary(row: RequestRow, admin: RequestAdmi
 
 async function mutate(admin: RequestAdmin, query: string, variables: Record<string, unknown>, field: string, entity: string) {
   // Never use the generic 503 retry wrapper for a write: Shopify may already have applied it.
-  const response = await admin.graphql(query, { variables });
-  const result = await response.json();
-  const payload = result.data?.[field];
+  // With @idempotent, only IDEMPOTENCY_CONCURRENT_REQUEST is resent, with the same key (the first send is still running).
+  type Sent = { response: Response; result: { data?: Record<string, { userErrors?: { field?: unknown; message: string }[] } | undefined>; errors?: { message?: string; extensions?: { code?: string } }[] } };
+  const send = async (): Promise<Sent> => {
+    const response = await admin.graphql(query, { variables });
+    return { response, result: await response.json() };
+  };
+  const issueOf = ({ result }: Sent) => classifyIdempotencyErrors(result.data?.[field]?.userErrors, result.errors);
+  const { result: sent, concurrentExhausted } = "idempotencyKey" in variables
+    ? await retryWhileIdempotencyConcurrent(send, s => issueOf(s) === "concurrent")
+    : { result: await send(), concurrentExhausted: false };
+  const { response, result } = sent;
+  // A key/content mismatch or a still-running first send is not a definite rejection: never report it as retryable.
+  check(!concurrentExhausted && issueOf(sent) !== "mismatch", "Shopifyの処理結果を確認できません。出庫結果の確認を行ってください", 502);
+  const payload = result.data?.[field] as ({ userErrors?: { message: string }[] } & Record<string, { id?: string; status?: string } | undefined>) | undefined;
   if (response.ok && payload?.userErrors?.length && !payload[entity]) throw requestError(payload.userErrors.map((e: { message: string }) => e.message).join(" / "));
   check(response.ok && !result.errors?.length && !payload?.userErrors?.length && payload?.[entity]?.id, "Shopifyの処理結果を確認できません。出庫結果の確認を行ってください", 502);
   return payload[entity] as { id: string; status: string };
@@ -220,15 +254,17 @@ export async function advanceRequest(row: RequestRow, actor: string, admin: Requ
     if (progress.stage === "prepare") {
       for (const location of [row.originId, row.destinationId]) {
         // This helper can initialize a newly activated level. Never initialize it with the shipping quantity.
-        const result = await ensureInventoryActivatedAtLocation(admin, location, lineItems.map(line => ({ ...line, quantity: 0 })));
+        const result = await ensureInventoryActivatedAtLocation(admin, location, lineItems.map(line => ({ ...line, quantity: 0 })), { shop: row.shop, operationId: `outbound_request:${row.operationId}`, round: `prepare-c${progress.chunk}` });
         check(result.ok, "商品の在庫追跡・ロケーション設定を確認してください");
       }
       progress.stage = "transfer";
     } else if (progress.stage === "transfer") {
-      const result = await mutate(admin, OUTBOUND_READY_MUTATION, { input: { originLocationId: row.originId, destinationLocationId: row.destinationId, lineItems, note: `出庫依頼 ${row.number} [outbound-request:${row.operationId}:${progress.chunk}]` } }, "inventoryTransferCreateAsReadyToShip", "inventoryTransfer");
+      const idempotencyKey = outboundRequestIdempotencyKey(row, progress, chunks.length);
+      const result = await mutate(admin, OUTBOUND_READY_IDEMPOTENT_MUTATION, { input: { originLocationId: row.originId, destinationLocationId: row.destinationId, lineItems, note: `出庫依頼 ${row.number} [outbound-request:${row.operationId}:${progress.chunk}]` }, idempotencyKey }, "inventoryTransferCreateAsReadyToShip", "inventoryTransfer");
       references.transferId = result.id; progress.stage = "shipment";
     } else if (progress.stage === "shipment") {
-      const result = await mutate(admin, OUTBOUND_SHIPMENT_MUTATION, { input: { movementId: references.transferId, lineItems } }, "inventoryShipmentCreate", "inventoryShipment");
+      const idempotencyKey = outboundRequestIdempotencyKey(row, progress, chunks.length);
+      const result = await mutate(admin, OUTBOUND_SHIPMENT_IDEMPOTENT_MUTATION, { input: { movementId: references.transferId, lineItems }, idempotencyKey }, "inventoryShipmentCreate", "inventoryShipment");
       references.shipmentId = result.id; progress.stage = "tracking";
     } else if (progress.stage === "tracking") {
       if (Object.keys(progress.tracking).length) await mutate(admin, OUTBOUND_TRACKING_MUTATION, { id: references.shipmentId, tracking: progress.tracking }, "inventoryShipmentSetTracking", "inventoryShipment");
@@ -248,8 +284,12 @@ export async function advanceRequest(row: RequestRow, actor: string, admin: Requ
     return await changeRequest(claimed, actor, previousStage === "log" ? "出庫を記録" : "出庫処理を記録", { execution: asJson(progress), status: progress.chunk === chunks.length ? "completed" : "processing", ...(progress.chunk === chunks.length ? { completedAt: new Date() } : {}) });
   } catch (error) {
     // prepare/log are safely repeatable. A write without a definite rejection is never blindly retried.
-    const safe = ["prepare", "log"].includes(row.execution.stage) || (error instanceof Error && "status" in error && error.status === 400);
-    return changeRequest(claimed, actor, "出庫結果の確認が必要", { status: safe ? "retryable" : "uncertain", execution: asJson({ ...row.execution, flight: false }), error: safe && error instanceof Error ? error.message : "出庫の結果を確認できません。結果確認を行い、再作成しないでください。" });
+    const rejected = error instanceof Error && "status" in error && error.status === 400;
+    const safe = ["prepare", "log"].includes(row.execution.stage) || rejected;
+    const execution: Progress = { ...row.execution, flight: false };
+    // After a definite rejection the same @idempotent key may replay the same rejection: the next send uses a new round.
+    if (rejected && IDEMPOTENT_STAGES.has(execution.stage)) execution.rounds = { ...execution.rounds, [roundKey(execution)]: (execution.rounds?.[roundKey(execution)] ?? 0) + 1 };
+    return changeRequest(claimed, actor, "出庫結果の確認が必要", { status: safe ? "retryable" : "uncertain", execution: asJson(execution), error: safe && error instanceof Error ? error.message : "出庫の結果を確認できません。結果確認を行い、再作成しないでください。" });
   }
 }
 

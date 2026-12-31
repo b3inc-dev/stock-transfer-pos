@@ -28,7 +28,7 @@ before(async () => {
 after(async () => { await vite?.close(); delete globalThis.outboundFixture; if (enabledBefore === undefined) delete process.env.OUTBOUND_REQUESTS_ENABLED; else process.env.OUTBOUND_REQUESTS_ENABLED = enabledBefore; });
 beforeEach(() => {
   process.env.OUTBOUND_REQUESTS_ENABLED = "1";
-  fixture = { row: { id, shop, number: "OR-1", version: 1, status: "working", originId: "gid://shopify/Location/1", originName: "A", destinationId: "gid://shopify/Location/2", destinationName: "B", lines: [line(1, 2)], actualLines: [], note: "", dueDate: null, owner: actor, claimKey: "local-device", operationId: null, execution: null, createdAt: new Date(), updatedAt: new Date(), error: null }, policy: { version: 1, policy: { ...DEFAULT_OUTBOUND_REQUEST_POLICY } }, transfers: [], activations: [], events: [], logs: new Map(), counters: {}, failure: null };
+  fixture = { row: { id, shop, number: "OR-1", version: 1, status: "working", originId: "gid://shopify/Location/1", originName: "A", destinationId: "gid://shopify/Location/2", destinationName: "B", lines: [line(1, 2)], actualLines: [], note: "", dueDate: null, owner: actor, claimKey: "local-device", operationId: null, execution: null, createdAt: new Date(), updatedAt: new Date(), error: null }, policy: { version: 1, policy: { ...DEFAULT_OUTBOUND_REQUEST_POLICY } }, transfers: [], activations: [], events: [], logs: new Map(), counters: {}, failure: null, keys: {}, replies: {} };
   fixture.db = {
     outboundRequest: {
       async findFirst({ where }) { return matches(fixture.row, where) ? clone(fixture.row) : null; },
@@ -54,6 +54,12 @@ const admin = { async graphql(query, { variables = {} } = {}) {
   if (query.includes("RequestRecoverTransfers")) return ok({ inventoryTransfers: { nodes: fixture.transfers.map(t => ({ ...t, origin: { location: { id: fixture.row.originId } }, destination: { location: { id: fixture.row.destinationId } } })), pageInfo: { hasNextPage: false } } });
   if (query.includes("RequestRecoverShipment")) return ok({ inventoryTransfer: { shipments: { nodes: fixture.transfers.find(t => t.id === variables.id)?.shipments || [] } } });
   let field, entity, value;
+  for (const [name, f] of [["mutation CreateTransferReady", "inventoryTransferCreateAsReadyToShip"], ["mutation ShipmentCreateDraft", "inventoryShipmentCreate"]]) {
+    if (!query.includes(name)) continue;
+    (fixture.keys[f] ||= []).push(query.includes("@idempotent(key: $idempotencyKey)") ? variables.idempotencyKey : null);
+    const reply = fixture.replies[f]?.shift();
+    if (reply) return ok({ [f]: { [f === "inventoryShipmentCreate" ? "inventoryShipment" : "inventoryTransfer"]: null, userErrors: [{ field: null, message: reply }] } });
+  }
   if (query.includes("mutation CreateTransferReady")) {
     field = "inventoryTransferCreateAsReadyToShip"; entity = "inventoryTransfer";
     value = { id: `gid://shopify/InventoryTransfer/${fixture.transfers.length + 1}`, status: "READY_TO_SHIP", note: variables.input.note, shipments: [] };
@@ -259,4 +265,38 @@ test("POS product pagination forwards the common search query and validates curs
   assert.equal(result.status, 200); const body = await result.json(); assert.deepEqual(body.pageInfo, { hasNextPage: false, endCursor: null });
   assert.equal(fixture.catalogVariables.after, "next-50"); assert.equal(fixture.catalogVariables.first, 50); assert.ok(fixture.catalogVariables.query.includes("シート"));
   const malformed = await route.action({ request: request({ query: "商品", after: "x".repeat(2048) }) }); assert.equal(malformed.status, 400);
+});
+
+test("@idempotent: transfer and shipment writes carry stable per-stage keys from the saved operationId", async () => {
+  const row = await finish(await begin());
+  assert.equal(row.status, "completed");
+  const [transferKey] = fixture.keys.inventoryTransferCreateAsReadyToShip, [shipmentKey] = fixture.keys.inventoryShipmentCreate;
+  for (const key of [transferKey, shipmentKey]) assert.match(key, /^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  assert.notEqual(transferKey, shipmentKey);
+  assert.equal(transferKey, service.outboundRequestIdempotencyKey(row, { ...row.execution, chunk: 0, stage: "transfer", rounds: {} }, 1));
+  assert.ok(fixture.activations.length >= 2);
+});
+test("@idempotent: a still-running first send is resent with the same key; a definite rejection moves to a new round", async () => {
+  fixture.replies.inventoryTransferCreateAsReadyToShip = ["A request is currently in progress for this idempotency key", "在庫が不足しています"];
+  let row = await begin();
+  row = await service.advanceRequest(row, actor, admin); // prepare
+  row = await service.advanceRequest(row, actor, admin); // transfer: in progress → same key → rejected
+  assert.equal(row.status, "retryable");
+  const sent = fixture.keys.inventoryTransferCreateAsReadyToShip;
+  assert.equal(sent.length, 2);
+  assert.equal(sent[0], sent[1]);
+  assert.deepEqual(row.execution.rounds, { "0:transfer": 1 });
+  row = await finish(await service.advanceRequest(row, actor, admin));
+  assert.equal(row.status, "completed");
+  assert.equal(sent.length, 3);
+  assert.notEqual(sent[2], sent[0]);
+  assert.equal(fixture.transfers.length, 1);
+});
+test("@idempotent: a key/content mismatch is uncertain, never retryable", async () => {
+  fixture.replies.inventoryShipmentCreate = ["The same idempotency key cannot be used with different parameters"];
+  let row = await begin();
+  for (let i = 0; i < 3; i++) row = await service.advanceRequest(row, actor, admin); // prepare, transfer, shipment
+  assert.equal(row.status, "uncertain");
+  assert.equal(row.execution.stage, "shipment");
+  assert.equal(row.execution.rounds, undefined);
 });
