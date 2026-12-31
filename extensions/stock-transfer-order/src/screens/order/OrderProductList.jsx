@@ -5,8 +5,7 @@ import {
   fetchVariantAvailable,
   resolveVariantByCode,
   fetchSettings,
-  readOrderEntries,
-  writeOrderEntries,
+  addOrderEntry,
 } from "./orderApi.js";
 import { FixedFooterNavBar } from "./FixedFooterNavBar.jsx";
 import { getListPageSlice } from "../../../../common/listDisplayPagination.js";
@@ -866,9 +865,6 @@ export function OrderProductList({ conds, onBack, onAfterConfirm, setHeader, set
         };
       });
 
-      const existingRaw = await readOrderEntries();
-      const existing = Array.isArray(existingRaw) ? existingRaw : [];
-
       const entry = {
         id: `order_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`,
         locationId: conds.locationId,
@@ -883,7 +879,8 @@ export function OrderProductList({ conds, onBack, onAfterConfirm, setHeader, set
         createdAt: new Date().toISOString(),
       };
 
-      await writeOrderEntries([entry, ...existing]);
+      // 目次といちばん新しいチャンクだけを読み書きする（全部の書き直しは件数が増えると 20 秒で切れる）
+      await addOrderEntry(entry);
       if (SHOPIFY?.storage?.delete) {
         await Promise.all([
           SHOPIFY.storage.delete(ORDER_DRAFT_KEY),

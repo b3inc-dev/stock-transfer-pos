@@ -2,9 +2,8 @@ import { useState, useMemo, useCallback, useEffect, useRef } from "preact/hooks"
 import {
   readOrderEntriesFirstPage,
   readOrderEntriesPage,
-  readOrderEntriesFull,
   readOrderEntryById,
-  writeOrderEntries,
+  updateOrderEntryById,
   fetchLocations,
   fetchVariantImage,
   fetchSettings,
@@ -351,11 +350,9 @@ export function OrderHistoryList({
       if (!entry || entry.status !== "pending") return;
       setCancelling(entry.id);
       try {
-        const full = await readOrderEntriesFull();
-        const updated = full.map((e) =>
-          e.id === entry.id ? { ...e, status: "cancelled" } : e
-        );
-        await writeOrderEntries(updated);
+        // その記録が入っているチャンク 1 つだけを書き直す（全部の書き直しは件数が増えると 20 秒で切れる）
+        const updated = await updateOrderEntryById(entry.id, (e) => ({ ...e, status: "cancelled" }));
+        if (!updated) throw new Error("発注の記録が見つかりません");
         const result = await readOrderEntriesFirstPage();
         const raw = Array.isArray(result.entries) ? result.entries : [];
         fullEntriesByIdRef.current = new Map(raw.map((e) => [e.id, e]));

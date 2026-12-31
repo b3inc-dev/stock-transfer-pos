@@ -2,9 +2,8 @@ import { useState, useMemo, useCallback, useEffect, useRef } from "preact/hooks"
 import {
   readAdjustmentEntriesFirstPage,
   readAdjustmentEntriesPage,
-  readAdjustmentEntriesFull,
   readAdjustmentEntryById,
-  writeAdjustmentEntries,
+  updateAdjustmentEntryById,
   fetchLocations,
   fetchVariantImage,
   fetchSettings,
@@ -366,12 +365,10 @@ export function AdjustmentHistoryList({ onBack, locations: locationsProp = [], s
             })),
           });
         }
-        const full = await readAdjustmentEntriesFull();
+        // その記録が入っているチャンク 1 つだけを書き直す（全部の書き直しは件数が増えると 20 秒で切れる）
         const cancelledAt = new Date().toISOString();
-        const updated = full.map((e) =>
-          e.id === latest.id ? { ...e, status: "cancelled", cancelledAt } : e
-        );
-        await writeAdjustmentEntries(updated);
+        const updated = await updateAdjustmentEntryById(latest.id, (e) => ({ ...e, status: "cancelled", cancelledAt }));
+        if (!updated) throw new Error("調整の記録が見つかりません（在庫は戻しました）");
         const result = await readAdjustmentEntriesFirstPage();
         const raw = Array.isArray(result.entries) ? result.entries : [];
         fullEntriesByIdRef.current = new Map(raw.map((e) => [e.id, e]));

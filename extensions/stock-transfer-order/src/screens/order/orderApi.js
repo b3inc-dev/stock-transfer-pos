@@ -1,3 +1,4 @@
+import { appendHistoryEntry, historyChunkKeyAt, normalizeHistoryManifest, updateHistoryEntryById } from "../../../../common/chunkedHistory.js";
 import {
   isFreshVariantCacheEntry,
   registerVariantCacheForgetter,
@@ -652,7 +653,7 @@ async function readOrderEntriesManifest() {
   if (raw == null || raw === "") return null;
   try {
     const o = JSON.parse(raw);
-    if (o && typeof o.chunkSize === "number" && typeof o.chunkCount === "number") return o;
+    if (o && typeof o.chunkSize === "number" && typeof o.chunkCount === "number") return normalizeHistoryManifest(o);
   } catch {}
   return null;
 }
@@ -689,7 +690,7 @@ async function migrateOrderV1ToV2() {
         userErrors { field message }
       }
     }`;
-  const metaValue = JSON.stringify({ chunkSize, chunkCount: chunks.length });
+  const metaValue = JSON.stringify({ chunkSize, chunkCount: chunks.length, totalCount: arr.length });
   const metafields = [
     { ownerId, namespace: ORDER_NS, key: ORDER_V2_META_KEY, type: "json", value: metaValue },
     ...chunks.map((chunk, i) => ({
@@ -723,7 +724,7 @@ export async function readOrderEntriesFirstPage() {
   if (!manifest || manifest.chunkCount === 0) {
     return { entries: [], hasMore: false, chunkCount: 0 };
   }
-  const chunkKey0 = `${ORDER_V2_CHUNK_PREFIX}0`;
+  const chunkKey0 = historyChunkKeyAt(ORDER_V2_CHUNK_PREFIX, manifest, 0);
   const gql = `#graphql
     query OrderFirstPage {
       currentAppInstallation {
@@ -760,7 +761,7 @@ export async function readOrderEntryById(entryId) {
   }
   if (!manifest || manifest.chunkCount === 0) return null;
   for (let i = 0; i < manifest.chunkCount; i++) {
-    const key = `${ORDER_V2_CHUNK_PREFIX}${i}`;
+    const key = historyChunkKeyAt(ORDER_V2_CHUNK_PREFIX, manifest, i);
     const gql = `#graphql query OrderChunk($key: String!) { currentAppInstallation { metafield(namespace: "${ORDER_NS}", key: $key) { value } } }`;
     const d = await graphql(gql, { key });
     const raw = d?.currentAppInstallation?.metafield?.value ?? "[]";
@@ -781,7 +782,7 @@ export async function readOrderEntriesPage(pageIndex) {
   if (!manifest || pageIndex < 0 || pageIndex >= manifest.chunkCount) {
     return { entries: [] };
   }
-  const key = `${ORDER_V2_CHUNK_PREFIX}${pageIndex}`;
+  const key = historyChunkKeyAt(ORDER_V2_CHUNK_PREFIX, manifest, pageIndex);
   const gql = `#graphql
     query OrderChunk($key: String!) {
       currentAppInstallation {
@@ -808,7 +809,7 @@ export async function readOrderEntriesFull() {
   if (!manifest || manifest.chunkCount === 0) return [];
   const all = [];
   for (let i = 0; i < manifest.chunkCount; i++) {
-    const key = `${ORDER_V2_CHUNK_PREFIX}${i}`;
+    const key = historyChunkKeyAt(ORDER_V2_CHUNK_PREFIX, manifest, i);
     const gql = `#graphql
       query OrderChunk($key: String!) {
         currentAppInstallation {
@@ -852,7 +853,7 @@ export async function writeOrderEntries(entries) {
       }
     }`;
 
-  const metaValue = JSON.stringify({ chunkSize, chunkCount: chunks.length });
+  const metaValue = JSON.stringify({ chunkSize, chunkCount: chunks.length, totalCount: arr.length });
   const metafields = [
     { ownerId, namespace: ORDER_NS, key: ORDER_V2_META_KEY, type: "json", value: metaValue },
     ...chunks.map((chunk, i) => ({
@@ -869,4 +870,27 @@ export async function writeOrderEntries(entries) {
     const errs = res?.metafieldsSet?.userErrors ?? [];
     if (errs.length) throw new Error(errs.map((e) => e.message).join(" / "));
   }
+}
+
+/**
+ * 履歴に 1 件足す（目次といちばん新しいチャンクだけを読み書き。同じ ID があれば書かない）。
+ * 12/31 ロスの確定が全部の読み書きで 20 秒を超えた件と同じ直し（common/chunkedHistory.js）。
+ */
+export async function addOrderEntry(entry) {
+  return appendHistoryEntry({
+    graphql,
+    ns: ORDER_NS,
+    metaKey: ORDER_V2_META_KEY,
+    chunkPrefix: ORDER_V2_CHUNK_PREFIX,
+    readManifest: readOrderEntriesManifest,
+    migrate: migrateOrderV1ToV2,
+    entry,
+    defaultChunkSize: CHUNK_SIZE_DEFAULT,
+    
+  });
+}
+
+/** ID の記録を書きかえる（その記録のチャンク 1 つだけを書き直す）。見つからなければ null */
+export async function updateOrderEntryById(entryId, patch) {
+  return updateHistoryEntryById({ graphql, ns: ORDER_NS, chunkPrefix: ORDER_V2_CHUNK_PREFIX, readManifest: readOrderEntriesManifest, id: entryId, patch });
 }

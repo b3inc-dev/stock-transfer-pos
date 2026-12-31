@@ -2,8 +2,7 @@ import { memo } from "preact/compat";
 import { useState, useMemo, useEffect, useCallback, useRef } from "preact/hooks";
 import {
   searchVariants,
-  readAdjustmentEntries,
-  writeAdjustmentEntries,
+  addAdjustmentEntry,
   fetchVariantAvailable,
   resolveVariantByCode,
   fetchSettings,
@@ -946,12 +945,9 @@ export function AdjustmentProductList({ conds, onBack, onAfterConfirm, setHeader
       });
 
       // 2) 履歴保存（メタフィールド）
-      const existing = await readAdjustmentEntries();
-      const existingCount = Array.isArray(existing) ? existing.length : 0;
-      const adjustmentName = `#A${String(existingCount + 1).padStart(4, "0")}`;
+      // 目次といちばん新しいチャンクだけを読み書きする（連番 #A も addAdjustmentEntry が付ける。同じ ID は書かない）
       const entry = {
         id: adjustmentEntryId,
-        adjustmentName,
         locationId: conds.locationId,
         locationName: conds.locationName ?? "",
         date: conds.date ?? "",
@@ -963,7 +959,7 @@ export function AdjustmentProductList({ conds, onBack, onAfterConfirm, setHeader
         createdAt: new Date().toISOString(),
         adjustmentGroupId,
       };
-      await writeAdjustmentEntries([entry, ...existing]);
+      await addAdjustmentEntry(entry);
 
       // 3) 下書き削除（確定成功時のみ）。画面を移る前に消し終える（移った先で古い下書きを読み戻さない。12/23）
       if (SHOPIFY?.storage?.delete) {
