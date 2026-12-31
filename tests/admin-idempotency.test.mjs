@@ -571,7 +571,7 @@ describe("画面の配線（文の照らし合わせ）", async () => {
 
   it("棚卸: 確定・取り消しの 6 か所で opKey を入れて送る。取り消しで戻した回数を増やす", () => {
     const src = read("app/routes/app.inventory-count.tsx");
-    assert.equal((src.match(/historyOpKey\.append\(fd, `\$\{modalCount\.id\}:(confirm|revert|confirm_all|revert_all)[^`]*`\);\n\s*historyActionFetcher\.submit/g) ?? []).length, 6);
+    assert.equal((src.match(/historyOpKey\.append\(fd, `\$\{(?:modalCount\.id|countIdForSubmit)\}:(confirm|revert|confirm_all|revert_all)[^`]*`\);\n\s*historyActionFetcher\.submit/g) ?? []).length, 6);
     assert.equal((src.match(/idempotencyRevertRound: nextRevertRound/g) ?? []).length, 2);
     assert.equal((src.match(/adjustInventoryQuantitiesServer\(/g) ?? []).length, 4);
     assert.equal((src.match(/buildAdminIdempotency\(\{/g) ?? []).length, 4);

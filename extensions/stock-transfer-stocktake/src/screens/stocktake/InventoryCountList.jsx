@@ -17,6 +17,7 @@ import {
   normalizeIdForMatch,
 } from "./stocktakeApi.js";
 import { fetchSettings } from "./stocktakeApi.js";
+import { applyUnenteredModeToLines, summarizeUnenteredLines } from "./stocktakeUnentered.js";
 import { FixedFooterNavBar } from "../common/FixedFooterNavBar.jsx";
 import { getStatusBadgeTone } from "../../stocktakeHelpers.js";
 import { applyInventoryChangeToApi } from "../../../../common/applyInventoryChange.js";
@@ -66,6 +67,7 @@ function buildCompletedGroupsPayload(count, locallyBuilt) {
         variantId: i.variantId,
         sku: i.sku ?? "",
         title: i.title ?? "",
+        ...(i.unentered ? { unentered: true } : {}),
       })),
     }));
   return { countId: count?.id ?? "", completedGroups };
@@ -299,6 +301,7 @@ function buildUpdatedCountFromLocalState(count, linesInput, opts) {
         actualQuantity: Number(l.actualQuantity ?? 0),
         delta: Number(l.actualQuantity ?? 0) - Number(l.currentQuantity ?? 0),
         isExtra: Boolean(l.isExtra),
+        ...(l.unentered ? { unentered: true } : {}),
       }));
       groupItems[groupId] = entry;
     }
@@ -314,6 +317,7 @@ function buildUpdatedCountFromLocalState(count, linesInput, opts) {
       currentQuantity: Number(l.currentQuantity ?? 0),
       actualQuantity: Number(l.actualQuantity ?? 0),
       isExtra: Boolean(l.isExtra),
+      unentered: Boolean(l.unentered),
     }));
     const entry = linesSnapshot.map((l) => ({
       inventoryItemId: l.inventoryItemId,
@@ -326,6 +330,7 @@ function buildUpdatedCountFromLocalState(count, linesInput, opts) {
       actualQuantity: l.actualQuantity,
       isExtra: l.isExtra,
       delta: l.actualQuantity - l.currentQuantity,
+      ...(l.unentered ? { unentered: true } : {}),
     }));
     groupItems[currentGroupId] = entry;
   }
@@ -1041,6 +1046,7 @@ export function InventoryCountList({
                   actualQuantity: Number.isFinite(Number(l?.actualQuantity)) ? Number(l.actualQuantity) : 0,
                   isReadOnly: Boolean(l?.isReadOnly),
                   isExtra: Boolean(l?.isExtra),
+                  counted: Boolean(l?.counted),
                   productGroupId: groupId,
                 })).filter((l) => l.variantId || l.inventoryItemId);
                 const { lines: normalized, mergedCount } = dedupeLinesByIdentity(restored);
@@ -1193,6 +1199,7 @@ export function InventoryCountList({
                     currentQuantity: Number.isFinite(Number(l?.currentQuantity)) ? Number(l.currentQuantity) : 0,
                     actualQuantity: Number.isFinite(Number(l?.actualQuantity)) ? Number(l.actualQuantity) : 0,
                     isExtra: Boolean(l?.isExtra),
+                    counted: Boolean(l?.counted),
                     productGroupId: currentGroupId,
                   }))
                   .filter((l) => l.variantId || l.inventoryItemId);
@@ -1730,6 +1737,7 @@ export function InventoryCountList({
             actualQuantity: Number.isFinite(Number(l?.actualQuantity)) ? Number(l.actualQuantity) : 0,
             isReadOnly: Boolean(l?.isReadOnly),
             isExtra: Boolean(l?.isExtra),
+            counted: Boolean(l?.counted),
             productGroupId: l?.productGroupId || null,
           }))
           .filter((l) => l.variantId || l.inventoryItemId);
@@ -1803,7 +1811,7 @@ export function InventoryCountList({
         setLines((prev) =>
           prev.map((l) =>
             String(l.inventoryItemId || "").trim() === invIdStr || String(l.variantId || "").trim() === varIdStr
-              ? { ...l, actualQuantity: newActual }
+              ? { ...l, actualQuantity: newActual, counted: true }
               : l
           )
         );
@@ -1830,6 +1838,7 @@ export function InventoryCountList({
         imageUrl: resolved.imageUrl ?? "",
         currentQuantity: 0,
         actualQuantity: deltaNum,
+        counted: true,
         isExtra,
         productGroupId: assignedGroupId,
         stockLoading: false,
@@ -1967,7 +1976,7 @@ export function InventoryCountList({
         if (l.isReadOnly) return denyEdit() || l;
         // ✅ 棚卸はマイナス在庫も入力可能（-999〜999999）
         const newActual = Math.min(999999, Math.max(-999, (l.actualQuantity || 0) + delta));
-        return { ...l, actualQuantity: newActual };
+        return { ...l, actualQuantity: newActual, counted: true };
       })
     );
   }, [denyEdit]);
@@ -1981,7 +1990,7 @@ export function InventoryCountList({
         if (String(l.id) !== String(id)) return l;
         // ✅ まとめて表示モードで完了済みの商品は編集不可
         if (l.isReadOnly) return denyEdit() || l;
-        return { ...l, actualQuantity: num };
+        return { ...l, actualQuantity: num, counted: true };
       })
     );
   }, [denyEdit]);
@@ -1997,6 +2006,15 @@ export function InventoryCountList({
   const itemsToAdjust = useMemo(() => {
     return lines.filter(lineHasQuantityDelta);
   }, [lines]);
+
+  // 確定の前の窓：実数が未入力の行の扱い（T さんの決定 #79 12/26 18:13。stocktakeUnentered.js）
+  const [unenteredMode, setUnenteredMode] = useState("keep");
+  const unenteredSummary = useMemo(() => summarizeUnenteredLines(lines, 3, { scopeByGroup: !!isMultipleMode }), [lines, isMultipleMode]);
+  /** 窓に出す調整対象（選んだ扱いで決めたあとの行） */
+  const itemsToAdjustForConfirm = useMemo(
+    () => applyUnenteredModeToLines(lines, unenteredMode, { scopeByGroup: !!isMultipleMode }).filter(lineHasQuantityDelta),
+    [lines, unenteredMode, isMultipleMode]
+  );
 
   const buildGroupItemsEntry = useCallback(() => {
     return lines.map((l) => {
@@ -2057,7 +2075,7 @@ export function InventoryCountList({
     return result;
   }, [count?.id]);
 
-  const handleComplete = useCallback(async () => {
+  const handleComplete = useCallback(async (unenteredMode = "keep") => {
     if (submitLockRef.current) return false;
     submitLockRef.current = true;
     try {
@@ -2114,9 +2132,12 @@ export function InventoryCountList({
       }
     }
 
+    // 未入力の行は確定の前の窓で選んだ扱いで決める（keep: 在庫を変えない・記録は実数 = 在庫／zero: 0。stocktakeUnentered.js）
+    const confirmLines = applyUnenteredModeToLines(lines, unenteredMode, { scopeByGroup: !!isMultipleMode });
+
     // ✅ まとめて表示モード
     if (isMultipleMode) {
-      const editableLines = lines.filter((l) => !l.isReadOnly);
+      const editableLines = confirmLines.filter((l) => !l.isReadOnly);
       if (editableLines.length === 0) {
         toast("編集可能な商品がありません");
         return false;
@@ -2124,7 +2145,7 @@ export function InventoryCountList({
 
       const entriesAdjust = buildAdjustEntries(editableLines);
 
-      const locallyBuilt = buildUpdatedCountFromLocalState(count, lines, {
+      const locallyBuilt = buildUpdatedCountFromLocalState(count, confirmLines, {
         isMultipleMode: true,
         targetProductGroupIds,
         productGroupId,
@@ -2223,7 +2244,7 @@ export function InventoryCountList({
       return false;
     }
 
-    const locallyBuiltResult = buildUpdatedCountFromLocalState(count, lines, {
+    const locallyBuiltResult = buildUpdatedCountFromLocalState(count, confirmLines, {
       isMultipleMode,
       targetProductGroupIds,
       productGroupId,
@@ -2232,7 +2253,7 @@ export function InventoryCountList({
 
     setSubmitting(true);
     try {
-      const entriesSingle = buildAdjustEntries(lines);
+      const entriesSingle = buildAdjustEntries(confirmLines);
       // ゼロ差分は apply-change スキップ（在庫調整 toast 抑止）。metafield 完了フローは継続。
       if (entriesSingle.length > 0 && !quantitiesAppliedRef.current) {
         const appEventId = buildStableAppEventId("inventory_count", count.id, currentGroupId);
@@ -2472,6 +2493,7 @@ export function InventoryCountList({
                       return {
                         ...l,
                         actualQuantity: Number(l.currentQuantity || 0),
+                        counted: true,
                       };
                     })
                   );
@@ -2493,6 +2515,8 @@ export function InventoryCountList({
                       return {
                         ...l,
                         actualQuantity: 0,
+                        // リセットした行は未入力に戻す（確定の前の窓で扱いを選ぶ）
+                        counted: false,
                       };
                     })
                   );
@@ -2583,7 +2607,8 @@ export function InventoryCountList({
         onLeft={onBack}
         rightLabel={submitting ? "処理中..." : needMetafieldRetry ? "再試行" : "確定"}
         onRight={needMetafieldRetry ? () => { handleComplete(); } : () => {
-          // command="--show"とcommandForでモーダルを開くため、ここでは何もしない
+          // command="--show"とcommandForでモーダルを開く。開くたびに未入力の扱いはおすすめ（在庫を変えない）に戻す
+          setUnenteredMode("keep");
         }}
         rightCommand={needMetafieldRetry ? undefined : "--show"}
         rightCommandFor={needMetafieldRetry ? undefined : CONFIRM_INVENTORY_COUNT_MODAL_ID}
@@ -3413,28 +3438,69 @@ export function InventoryCountList({
           style={{ paddingInline: 8, paddingBlockStart: 8, maxHeight: "60vh", overflowY: "auto" }}
         >
           <s-stack gap="base">
+            {/* ✅ 実数が未入力の行があるとき：扱いを選ぶ（おすすめは在庫を変えない） */}
+            {unenteredSummary.count > 0 ? (
+              <s-stack gap="extra-tight">
+                <s-text emphasis="bold">実数が入っていない行が {unenteredSummary.count} 件あります</s-text>
+                {unenteredSummary.preview.map((l) => {
+                  const title = [l.productTitle, l.variantTitle].filter(Boolean).join(" / ") || l.sku || "-";
+                  return (
+                    <s-text key={`unentered-${l.id}`} size="small" tone="subdued" style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                      ・{title}
+                    </s-text>
+                  );
+                })}
+                {unenteredSummary.count > unenteredSummary.preview.length ? (
+                  <s-text size="small" tone="subdued">…ほか {unenteredSummary.count - unenteredSummary.preview.length} 件</s-text>
+                ) : null}
+                <s-button
+                  variant={unenteredMode === "keep" ? "primary" : "secondary"}
+                  disabled={submitting}
+                  onClick={() => setUnenteredMode("keep")}
+                  onPress={() => setUnenteredMode("keep")}
+                >
+                  {unenteredMode === "keep" ? "✓ " : ""}未入力の行は在庫を変えずに確定（おすすめ）
+                </s-button>
+                <s-button
+                  variant={unenteredMode === "zero" ? "primary" : "secondary"}
+                  tone="critical"
+                  disabled={submitting}
+                  onClick={() => setUnenteredMode("zero")}
+                  onPress={() => setUnenteredMode("zero")}
+                >
+                  {unenteredMode === "zero" ? "✓ " : ""}未入力を 0 として確定（本当に 0 個のとき）
+                </s-button>
+                <s-text size="small" tone="subdued">
+                  {unenteredMode === "keep"
+                    ? "入力した行だけ在庫を実数に直します。未入力の行の在庫はそのままです。"
+                    : "未入力の行の在庫が 0 になります。"}
+                </s-text>
+                <s-divider />
+              </s-stack>
+            ) : null}
+
             {/* ✅ サマリー */}
             <s-stack gap="extra-tight">
               <s-text size="small" tone="subdued">
                 在庫 {currentTotal} / 実数 {actualTotal}
               </s-text>
-              {deltaTotal !== 0 ? (
+              {deltaTotal !== 0 && unenteredSummary.count === 0 ? (
                 <s-text size="small" tone={deltaTotal > 0 ? "success" : "critical"}>
                   差分: {deltaTotal > 0 ? "+" : ""}{deltaTotal}
                 </s-text>
               ) : null}
               <s-text size="small" tone="subdued">
-                調整対象: {itemsToAdjust.length}件
+                調整対象: {itemsToAdjustForConfirm.length}件
               </s-text>
             </s-stack>
 
             {/* ✅ 調整対象の明細（1件だけ表示、残りは「他X件」） */}
-            {itemsToAdjust.length > 0 ? (
+            {itemsToAdjustForConfirm.length > 0 ? (
               <s-stack gap="extra-tight">
                 <s-text size="small" tone="critical" emphasis="bold">
-                  在庫調整対象（{itemsToAdjust.length}件）
+                  在庫調整対象（{itemsToAdjustForConfirm.length}件）
                 </s-text>
-                {itemsToAdjust.slice(0, 1).map((l) => {
+                {itemsToAdjustForConfirm.slice(0, 1).map((l) => {
                   const delta = l.actualQuantity - l.currentQuantity;
                   const title = [l.productTitle, l.variantTitle].filter(Boolean).join(" / ") || l.sku || "-";
                   return (
@@ -3443,9 +3509,9 @@ export function InventoryCountList({
                     </s-text>
                   );
                 })}
-                {itemsToAdjust.length > 1 ? (
+                {itemsToAdjustForConfirm.length > 1 ? (
                   <s-text size="small" tone="subdued">
-                    …他 {itemsToAdjust.length - 1} 件
+                    …他 {itemsToAdjustForConfirm.length - 1} 件
                   </s-text>
                 ) : null}
               </s-stack>
@@ -3472,7 +3538,7 @@ export function InventoryCountList({
                   // 何も実行せずにモーダルを閉じる
                 }}
               >
-                戻る
+                {unenteredSummary.count > 0 ? "戻って入力する" : "戻る"}
               </s-button>
             </s-box>
           </s-stack>
@@ -3484,15 +3550,15 @@ export function InventoryCountList({
           tone="success"
           disabled={submitting}
           onClick={async () => {
-            const ok = await handleComplete();
+            const ok = await handleComplete(unenteredMode);
             if (ok) hideConfirmModalRef.current?.click?.();
           }}
           onPress={async () => {
-            const ok = await handleComplete();
+            const ok = await handleComplete(unenteredMode);
             if (ok) hideConfirmModalRef.current?.click?.();
           }}
         >
-          確定する
+          {submitting ? "確定しています…" : "確定する"}
         </s-button>
       </s-modal>
     </s-stack>
