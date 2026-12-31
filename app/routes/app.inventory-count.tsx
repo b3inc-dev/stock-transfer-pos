@@ -330,7 +330,7 @@ async function graphqlMetafieldValueDirect(
   accessToken: string,
   key: string
 ): Promise<string | null> {
-  const gql = `#graphql query MetafieldByKey($key: String!) { currentAppInstallation { metafield(namespace: "${NS}", key: $key) { value } } }`;
+  const gql = `query MetafieldByKey($key: String!) { currentAppInstallation { metafield(namespace: "${NS}", key: $key) { value } } }`;
   const resp = await fetch(`https://${shop}/admin/api/${ADMIN_GRAPHQL_API_VERSION}/graphql.json`, {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Shopify-Access-Token": accessToken },
@@ -366,7 +366,7 @@ export async function getMetafieldHealth(
   const getMainValue = useDirectFetch
     ? () => graphqlMetafieldValueDirect(shop, accessToken, INVENTORY_COUNTS_KEY)
     : async () => {
-        const mainGql = `#graphql query InventoryCountMain { currentAppInstallation { metafield(namespace: "${NS}", key: "${INVENTORY_COUNTS_KEY}") { value } } }`;
+        const mainGql = `query InventoryCountMain { currentAppInstallation { metafield(namespace: "${NS}", key: "${INVENTORY_COUNTS_KEY}") { value } } }`;
         const mainResp = await admin.graphql(mainGql);
         const mainJson = (await safeJsonFromResponseForLoader(mainResp, null)) as { data?: { currentAppInstallation?: { metafield?: { value?: string } } } } | null;
         return mainJson?.data?.currentAppInstallation?.metafield?.value ?? null;
@@ -821,7 +821,7 @@ async function writeInventoryCountsVersion(
   newVersion: number
 ): Promise<void> {
   await admin.graphql(
-    `#graphql mutation SetVersion($metafields: [MetafieldsSetInput!]!) { metafieldsSet(metafields: $metafields) { userErrors { message } } }`,
+    `mutation SetVersion($metafields: [MetafieldsSetInput!]!) { metafieldsSet(metafields: $metafields) { userErrors { message } } }`,
     {
       variables: {
         metafields: [
@@ -909,7 +909,7 @@ export async function writeInventoryCountsChunked(
     const backupList = (existing.length > 0 ? existing : arr).map(toMinimal).filter(Boolean);
     const backupValue = JSON.stringify(backupList);
     if (backupValue.length <= INVENTORY_COUNTS_BACKUP_MAX_BYTES) {
-      const backupMutation = `#graphql mutation SetBackup($metafields: [MetafieldsSetInput!]!) { metafieldsSet(metafields: $metafields) { userErrors { message } } }`;
+      const backupMutation = `mutation SetBackup($metafields: [MetafieldsSetInput!]!) { metafieldsSet(metafields: $metafields) { userErrors { message } } }`;
       const vars = { metafields: [{ ownerId, namespace: NS, key: INVENTORY_COUNTS_BACKUP_KEY, type: "json", value: backupValue }] };
       if (gql) {
         await gql(backupMutation, vars);
@@ -989,7 +989,7 @@ export async function writeInventoryCountsChunked(
     }
     // ✅ read 失敗で existing=[] のときも、実際のメタにデータがあれば空で上書きしない（POS と同様の二重ガード）
     // ✅ メインキー確認で例外（ネットワーク等）が出た場合も空で上書きしない（状態が不明なときは安全側に倒す）
-    const mainKeyQuery = `#graphql query MainKey { currentAppInstallation { metafield(namespace: "${NS}", key: "${INVENTORY_COUNTS_KEY}") { value } } }`;
+    const mainKeyQuery = `query MainKey { currentAppInstallation { metafield(namespace: "${NS}", key: "${INVENTORY_COUNTS_KEY}") { value } } }`;
     try {
       const checkJson = gql
         ? await gql(mainKeyQuery)
@@ -1018,7 +1018,7 @@ export async function writeInventoryCountsChunked(
       { ownerId, namespace: NS, key: INVENTORY_COUNT_INDEX_KEY, type: "json", value: "{}" },
       { ownerId, namespace: NS, key: INVENTORY_COUNTS_VERSION_KEY, type: "single_line_text_field", value: String(currentVersion + 1) },
     ];
-    const emptyMutation = `#graphql mutation SetInventoryCounts($metafields: [MetafieldsSetInput!]!) { metafieldsSet(metafields: $metafields) { userErrors { field message } } }`;
+    const emptyMutation = `mutation SetInventoryCounts($metafields: [MetafieldsSetInput!]!) { metafieldsSet(metafields: $metafields) { userErrors { field message } } }`;
     const emptyVars = { metafields };
     const emptyJson = await metafieldSetWithRetry(admin, emptyMutation, emptyVars, gql);
     return stocktakeWriteResult(emptyJson);
@@ -1027,7 +1027,7 @@ export async function writeInventoryCountsChunked(
   if (payloads.length === 1 && payloads[0].length === 1 && !(payloads[0][0] as CountPart)._part) {
     const full = JSON.stringify(payloads[0]);
     if (full.length <= INVENTORY_COUNTS_CHUNK_BYTES) {
-      const singleMutation = `#graphql mutation SetInventoryCounts($metafields: [MetafieldsSetInput!]!) { metafieldsSet(metafields: $metafields) { userErrors { field message } } }`;
+      const singleMutation = `mutation SetInventoryCounts($metafields: [MetafieldsSetInput!]!) { metafieldsSet(metafields: $metafields) { userErrors { field message } } }`;
       const singleVars = {
         metafields: [
           { ownerId, namespace: NS, key: INVENTORY_COUNTS_KEY, type: "json", value: full },
@@ -1052,7 +1052,7 @@ export async function writeInventoryCountsChunked(
     })),
     { ownerId, namespace: NS, key: INVENTORY_COUNTS_KEY, type: "json", value: descriptor },
   ];
-  const chunkMutation = `#graphql mutation SetInventoryCountsChunk($metafields: [MetafieldsSetInput!]!) { metafieldsSet(metafields: $metafields) { userErrors { field message } } }`;
+  const chunkMutation = `mutation SetInventoryCountsChunk($metafields: [MetafieldsSetInput!]!) { metafieldsSet(metafields: $metafields) { userErrors { field message } } }`;
   for (let i = 0; i < metafields.length; i += METAFIELDS_SET_MAX) {
     const batch = metafields.slice(i, i + METAFIELDS_SET_MAX);
     const chunkVars = { metafields: batch };
@@ -1093,7 +1093,7 @@ export async function writeInventoryCountsChunked(
     { ownerId, namespace: NS, key: INVENTORY_COUNTS_LIST_KEY, type: "json", value: listDescriptor },
     { ownerId, namespace: NS, key: INVENTORY_COUNT_INDEX_KEY, type: "json", value: indexValue },
   ];
-  const listChunkMutation = `#graphql mutation SetInventoryCountsListChunk($metafields: [MetafieldsSetInput!]!) { metafieldsSet(metafields: $metafields) { userErrors { field message } } }`;
+  const listChunkMutation = `mutation SetInventoryCountsListChunk($metafields: [MetafieldsSetInput!]!) { metafieldsSet(metafields: $metafields) { userErrors { field message } } }`;
   for (let i = 0; i < listMetafields.length; i += METAFIELDS_SET_MAX) {
     const batch = listMetafields.slice(i, i + METAFIELDS_SET_MAX);
     const listVars = { metafields: batch };
@@ -1102,7 +1102,7 @@ export async function writeInventoryCountsChunked(
     if (result.userErrors.length) return result;
   }
   const nextNum = arr.reduce((max, c) => Math.max(max, parseCountNameNumber(c?.countName)), 0) + 1;
-  const setNextMutation = `#graphql mutation SetNext($metafields: [MetafieldsSetInput!]!) { metafieldsSet(metafields: $metafields) { userErrors { message } } }`;
+  const setNextMutation = `mutation SetNext($metafields: [MetafieldsSetInput!]!) { metafieldsSet(metafields: $metafields) { userErrors { message } } }`;
   const setNextVars = {
     metafields: [
       { ownerId, namespace: NS, key: INVENTORY_COUNT_NEXT_KEY, type: "json", value: String(nextNum) },
@@ -1367,7 +1367,7 @@ async function fetchListChunksViaLoader(
   accessToken: string,
   totalChunks: number
 ): Promise<InventoryCount[]> {
-  const LIST_CHUNK_QUERY = `#graphql query ListChunk($key: String!) { currentAppInstallation { metafield(namespace: "${NS}", key: $key) { value } } }`;
+  const LIST_CHUNK_QUERY = `query ListChunk($key: String!) { currentAppInstallation { metafield(namespace: "${NS}", key: $key) { value } } }`;
   const counts: InventoryCount[] = [];
   for (let start = 0; start < totalChunks; start += CHUNK_FETCH_CONCURRENCY) {
     const batch = Array.from({ length: Math.min(CHUNK_FETCH_CONCURRENCY, totalChunks - start) }, (_, i) => start + i);
@@ -1393,7 +1393,7 @@ async function fetchListChunksViaLoader(
 }
 
 /** direct fetch で main チャンクを並列取得して結合（loader 用。list が空で main がチャンク形式のとき一覧を表示するため） */
-const MAIN_CHUNK_QUERY = `#graphql query MainChunk($key: String!) { currentAppInstallation { metafield(namespace: "${NS}", key: $key) { value } } }`;
+const MAIN_CHUNK_QUERY = `query MainChunk($key: String!) { currentAppInstallation { metafield(namespace: "${NS}", key: $key) { value } } }`;
 async function fetchMainChunksViaLoader(
   shop: string,
   accessToken: string,
@@ -1500,12 +1500,12 @@ export async function loader({ request }: LoaderFunctionArgs) {
     : `no shop=${shop ? "set" : "empty"} accessToken=${accessToken ? "set" : "empty"}`;
   console.log("[inventory-count] loader directFetch:", directFetchReason);
 
-  const LOCATIONS_QUERY = `#graphql query Locations($first: Int!) { locations(first: $first) { nodes { id name } } }`;
-  const APP_QUERY = `#graphql query InventoryCountData { currentAppInstallation { productGroupsMetafield: metafield(namespace: "${NS}", key: "${PRODUCT_GROUPS_KEY}") { value } } }`;
-  const SETTINGS_QUERY = `#graphql query StocktakeSettings { currentAppInstallation { metafield(namespace: "${NS}", key: "${SETTINGS_KEY}") { value } } }`;
-  const LIST_QUERY = `#graphql query List { currentAppInstallation { metafield(namespace: "${NS}", key: "${INVENTORY_COUNTS_LIST_KEY}") { value } } }`;
-  const MAIN_QUERY = `#graphql query Main { currentAppInstallation { metafield(namespace: "${NS}", key: "${INVENTORY_COUNTS_KEY}") { value } } }`;
-  const VERSION_QUERY = `#graphql query Version { currentAppInstallation { metafield(namespace: "${NS}", key: "${INVENTORY_COUNTS_VERSION_KEY}") { value } } }`;
+  const LOCATIONS_QUERY = `query Locations($first: Int!) { locations(first: $first) { nodes { id name } } }`;
+  const APP_QUERY = `query InventoryCountData { currentAppInstallation { productGroupsMetafield: metafield(namespace: "${NS}", key: "${PRODUCT_GROUPS_KEY}") { value } } }`;
+  const SETTINGS_QUERY = `query StocktakeSettings { currentAppInstallation { metafield(namespace: "${NS}", key: "${SETTINGS_KEY}") { value } } }`;
+  const LIST_QUERY = `query List { currentAppInstallation { metafield(namespace: "${NS}", key: "${INVENTORY_COUNTS_LIST_KEY}") { value } } }`;
+  const MAIN_QUERY = `query Main { currentAppInstallation { metafield(namespace: "${NS}", key: "${INVENTORY_COUNTS_KEY}") { value } } }`;
+  const VERSION_QUERY = `query Version { currentAppInstallation { metafield(namespace: "${NS}", key: "${INVENTORY_COUNTS_VERSION_KEY}") { value } } }`;
 
   let locData: Record<string, unknown>;
   let appData: Record<string, unknown>;
@@ -1737,7 +1737,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
   let pendingMetafieldRetry: { countId: string; completedGroupIds: string[]; savedAt: string } | null = null;
   try {
     const PENDING_KEY = "pending_complete_v1";
-    const pendingQuery = `#graphql query PendingComplete { currentAppInstallation { metafield(namespace: "${NS}", key: "${PENDING_KEY}") { value } } }`;
+    const pendingQuery = `query PendingComplete { currentAppInstallation { metafield(namespace: "${NS}", key: "${PENDING_KEY}") { value } } }`;
     let pendingRaw: string | null = null;
     if (useDirectFetch) {
       const pendingJson = await loaderGraphql(shop, accessToken, pendingQuery);
@@ -1848,8 +1848,8 @@ function parseCountNameNumber(countName: string | null | undefined): number {
   return m ? Math.max(0, parseInt(m[1], 10)) : 0;
 }
 
-const NEXT_KEY_QUERY = `#graphql query NextKey { currentAppInstallation { metafield(namespace: "${NS}", key: "${INVENTORY_COUNT_NEXT_KEY}") { value } } }`;
-const BACKUP_KEY_QUERY = `#graphql query BackupKey { currentAppInstallation { metafield(namespace: "${NS}", key: "${INVENTORY_COUNTS_BACKUP_KEY}") { value } } }`;
+const NEXT_KEY_QUERY = `query NextKey { currentAppInstallation { metafield(namespace: "${NS}", key: "${INVENTORY_COUNT_NEXT_KEY}") { value } } }`;
+const BACKUP_KEY_QUERY = `query BackupKey { currentAppInstallation { metafield(namespace: "${NS}", key: "${INVENTORY_COUNTS_BACKUP_KEY}") { value } } }`;
 
 /**
  * チャンクを読まずに「次の棚卸番号」（名称＋1）を確実に取得する。
@@ -1898,7 +1898,7 @@ async function getNextCountNumber(
   return 1;
 }
 
-const MAIN_KEY_QUERY = `#graphql query InventoryCountMain { currentAppInstallation { metafield(namespace: "${NS}", key: "${INVENTORY_COUNTS_KEY}") { value } } }`;
+const MAIN_KEY_QUERY = `query InventoryCountMain { currentAppInstallation { metafield(namespace: "${NS}", key: "${INVENTORY_COUNTS_KEY}") { value } } }`;
 
 /**
  * メインキー（inventory_counts_v1）の値だけを取得。チャンクは読まない。
@@ -1933,7 +1933,7 @@ async function readMainKeyOnly(
   }
 }
 
-const LIST_MAIN_KEY_QUERY = `#graphql query InventoryCountListMain { currentAppInstallation { metafield(namespace: "${NS}", key: "${INVENTORY_COUNTS_LIST_KEY}") { value } } }`;
+const LIST_MAIN_KEY_QUERY = `query InventoryCountListMain { currentAppInstallation { metafield(namespace: "${NS}", key: "${INVENTORY_COUNTS_LIST_KEY}") { value } } }`;
 
 /**
  * 一覧用キー（inventory_counts_list_v1）の値だけを取得。チャンクは読まない。
@@ -1966,7 +1966,7 @@ async function readListMainKeyOnly(
   }
 }
 
-const VERSION_QUERY_INTERNAL = `#graphql query Version { currentAppInstallation { metafield(namespace: "${NS}", key: "${INVENTORY_COUNTS_VERSION_KEY}") { value } } }`;
+const VERSION_QUERY_INTERNAL = `query Version { currentAppInstallation { metafield(namespace: "${NS}", key: "${INVENTORY_COUNTS_VERSION_KEY}") { value } } }`;
 
 /** 楽観ロック用。棚卸一覧のバージョン（保存のたびに +1）を取得。無ければ 1。session を渡すと direct fetch で syntax error を避ける（修復用） */
 export async function getInventoryCountsVersion(
@@ -1993,11 +1993,11 @@ export async function getInventoryCountsVersion(
   }
 }
 
-const CHUNK_QUERY_VAR = `#graphql query Chunk($key: String!) { currentAppInstallation { metafield(namespace: "${NS}", key: $key) { value } } }`;
-const SET_COUNTS_MUTATION = `#graphql mutation SetCounts($metafields: [MetafieldsSetInput!]!) { metafieldsSet(metafields: $metafields) { userErrors { field message } } }`;
-const SET_CHUNK_MUTATION = `#graphql mutation SetChunk($metafields: [MetafieldsSetInput!]!) { metafieldsSet(metafields: $metafields) { userErrors { field message } } }`;
-const SET_NEXT_MUTATION = `#graphql mutation SetNext($metafields: [MetafieldsSetInput!]!) { metafieldsSet(metafields: $metafields) { userErrors { message } } }`;
-const SET_BACKUP_MUTATION = `#graphql mutation SetBackup($metafields: [MetafieldsSetInput!]!) { metafieldsSet(metafields: $metafields) { userErrors { message } } }`;
+const CHUNK_QUERY_VAR = `query Chunk($key: String!) { currentAppInstallation { metafield(namespace: "${NS}", key: $key) { value } } }`;
+const SET_COUNTS_MUTATION = `mutation SetCounts($metafields: [MetafieldsSetInput!]!) { metafieldsSet(metafields: $metafields) { userErrors { field message } } }`;
+const SET_CHUNK_MUTATION = `mutation SetChunk($metafields: [MetafieldsSetInput!]!) { metafieldsSet(metafields: $metafields) { userErrors { field message } } }`;
+const SET_NEXT_MUTATION = `mutation SetNext($metafields: [MetafieldsSetInput!]!) { metafieldsSet(metafields: $metafields) { userErrors { message } } }`;
+const SET_BACKUP_MUTATION = `mutation SetBackup($metafields: [MetafieldsSetInput!]!) { metafieldsSet(metafields: $metafields) { userErrors { message } } }`;
 
 /**
  * チャンクを全て読まずに、新規棚卸1件だけを末尾に追加する。
@@ -2169,7 +2169,7 @@ async function appendNewCountToChunked(
     console.warn("[inventory-count] appendNewCount: list metafield append failed (history may not show new count until next save):", e instanceof Error ? e.message : e);
   }
 
-  const backupQuery = `#graphql query Backup { currentAppInstallation { metafield(namespace: "${NS}", key: "${INVENTORY_COUNTS_BACKUP_KEY}") { value } } }`;
+  const backupQuery = `query Backup { currentAppInstallation { metafield(namespace: "${NS}", key: "${INVENTORY_COUNTS_BACKUP_KEY}") { value } } }`;
   const backupJson = gql ? await gql(backupQuery) : (await safeJsonFromResponse(await admin.graphql(backupQuery))) as { data?: { currentAppInstallation?: { metafield?: { value?: string } } } };
   const backupRaw = (backupJson?.data as { currentAppInstallation?: { metafield?: { value?: string } } })?.currentAppInstallation?.metafield?.value;
   let list: Array<Record<string, unknown>> = [];
@@ -3933,7 +3933,7 @@ async function handleInventoryCountAction({ request }: ActionFunctionArgs, meta:
       // ※ グループ数制限は解除済み。後で「1グループあたりのSKU制限」「1IDあたりの商品グループ制限」を設定予定。
 
       // ロケーションを取得（session あれば direct fetch で syntax error 回避）
-      const LOCATIONS_QUERY_CREATE = `#graphql query Locations($first: Int!) { locations(first: $first) { nodes { id name } } }`;
+      const LOCATIONS_QUERY_CREATE = `query Locations($first: Int!) { locations(first: $first) { nodes { id name } } }`;
       const locData = session?.shop && session?.accessToken
         ? (await loaderGraphql(session.shop, session.accessToken, LOCATIONS_QUERY_CREATE, { first: 250 })) as { data?: { locations?: { nodes?: LocationNode[] } } }
         : (await safeJsonFromResponse(await admin.graphql(LOCATIONS_QUERY_CREATE, { variables: { first: 250 } }))) as { data?: { locations?: { nodes?: LocationNode[] } } };
