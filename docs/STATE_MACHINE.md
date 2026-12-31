@@ -87,6 +87,8 @@ activate / wait
 
 **チェックポイントあり（E3）:** 各チャンク成功後に `nextChunkIndex` / `created[]` を永続化。i=2 で失敗しても i=1 は Shopify に残るが、**同一指紋で再確定すると i=2 から再開**する（先頭チャンクの二重作成を避ける）。
 
+**@idempotent（D3g・4 段目）:** 各チャンクの Transfer・Shipment の作成に `attemptId` + 段 + `i/n` + 回のキーを付ける。分ける前に `inventoryItemId` の順に並べる（チャンクの中身とキーが読んだ順によらない）。i=2 がはっきり断られたら `rounds[1]` だけ増やして残す（再確定では i=1 は作らず、i=2 だけ新しいキー）。時間切れ・通信の失敗のあとの再確定は同じキーなので、note の照会で見つからなくても 24 時間の中なら Shopify が前の Transfer・Shipment をそのまま返す。
+
 ---
 
 ## 4. Timeout → retry → resume → 完了（E3 以降）
@@ -162,6 +164,7 @@ pending → applying → completed
 - 250 件を超える補正で元に戻すときの危険: 控えの数を「その数にする」で条件なしに書くと、書いてから戻すまでに店で売れた・入庫した分が消える。なので戻す書き込みは `changeFromQuantity` に「さっきこのアプリが書いた数」を入れた条件付きにする。合わなければ Shopify が `CHANGE_FROM_QUANTITY_STALE`（userErrors）で 1 件も書かずに断るので、そのチャンクは戻さず（入ったまま）`partial_failed` にして管理者に回す（errorSummary に `CHANGE_FROM_QUANTITY_STALE` が入る）。戻す書き込みは 429 のときだけ送り直す（5xx のあとに送り直すと、1 回目が入っていたときに 2 回目が STALE で断られ「戻せなかった」と取り違えるため。5xx・応答なしは `application_uncertain`）
 - 残る危険: 控えを読んでから前に進む書き込み（`changeFromQuantity: null`、D9）までに売れた・入庫した分は、前に進む書き込みでもう上書きされているので、戻しても戻らない
 - サーバー GraphQL は 429/503 を `withGraphQLRetry`（最大 3 回、指数バックオフ）
+- Shopify への書き込み（`inventorySetQuantities`・`inventoryActivate`）には `@idempotent(key:)` を付ける（DECISIONS D3d）。キーの操作の ID は行の `id`。同じ呼び出しの中の 429・5xx・`IDEMPOTENCY_CONCURRENT_REQUEST` の送り直しは同じキー（Shopify は 1 回目が通っていれば 2 回目を動かさない）。在庫が無いと断られたあと（`ns1`）・一時の失敗の丸ごとの呼び直し（`tr1`）・STALE のあとの書き直し（`.stale1`）は新しいキー。`IDEMPOTENCY_KEY_PARAMETER_MISMATCH`・待ち切った処理中は `partial_failed` + `application_uncertain`（新しいキーで送り直さない）
 
 ---
 
@@ -171,15 +174,22 @@ pending → applying → completed
 |----------|--------|------------|------------|
 | 二重タップ | 二重 Transfer | `submitLockRef` | ロックはメモリのみ |
 | API 成功後・状態保存（ログ）失敗 | 履歴欠落。在庫は Transfer 済み | log の idempotency | Transfer ロールバックなし |
-| timeout 直前に Shopify のみ成功 | ユーザー再実行で二重 | note attempt マーカー照会 + CP | **中**（端末ローカル CP。他端末は未カバー） |
-| retry 重複（出庫作成） | 二重 Transfer | 同一指紋 CP 再開 / 作成前照会 | **中**（指紋不一致の編集後再確定は新規 attempt） |
+| timeout 直前に Shopify のみ成功 | ユーザー再実行で二重 | note attempt マーカー照会 + CP + **`@idempotent`（`attemptId` のキー。照会で見えなくても 24 時間の中なら Shopify が前の Transfer・Shipment を返す。D3g）** | 低〜中（端末ローカル CP。他端末・24 時間を過ぎた再実行は未カバー。23 時間より古い続きで照会できないときは作らない） |
+| retry 重複（出庫作成） | 二重 Transfer | 同一指紋 CP 再開 / 作成前照会 / `@idempotent`（断られたときだけ回を増やす。D3g） | **中**（指紋不一致の編集後再確定は新規 attempt） |
+| 出庫の Shipment の補完（Transfer はあるのに Shipment が記録できなかった） | 二重の Shipment | 補完の Shipment も作成のときと同じキー（D3g）。同じキーで返った Shipment がもう下書きでなければ発送済みにし直さない | 24 時間を過ぎた補完 |
+| 出庫の編集・配送の追加の押し直し | 二重の配送（Shipment）・A → B → A の 3 回目が書かれない | 編集のチェックポイント（動き + Transfer + 明細の指紋 → `opId`。**入れ物は動き + Transfer ごと**・送る前に残す・成功で消す・断られたら回を増やす・23 時間で使わない）から作る `@idempotent`。配送を作る動きで結果の分からない前の続きを捨てるとき（23 時間より古い・明細を変えた・同じ Transfer の配送を作る別の動きの続きが残っている・`edit_in_transit` の新しい配送の続きを今ある Shipment を選んだ押し直しで上書きする）は一度だけ「管理画面で確かめて」と出して止める（配送は送らない）。今ある Shipment は状態を読んでから発送済みにする（D3g） | 2 端末。押し直しの間に別の端末が明細を変えたとき、同じキーの押し直しは書かれない。注意のあとの押し直しは人の確かめ頼み |
 | 完了済ロケーションの再実行 | 出庫は「ロケ完了フラグ」モデルではない | — | 該当 job なし。再確定は新規作成扱い |
-| 部分成功（250 分割） | 先頭チャンクのみ成功 | CP `nextChunkIndex` + created[] | **中**（成功分はスキップして再開） |
+| 部分成功（250 分割） | 先頭チャンクのみ成功 | CP `nextChunkIndex` + created[] + 並べてから分ける + チャンクごとのキーと回（D3g） | **中**（成功分はスキップして再開。明細を変えると新しい attempt で先頭チャンクから作る＝前の先頭の Transfer は残る） |
+| 配送の追加の 250 分割の途中失敗 | 1 つ目の配送はできたのに 2 つ目で失敗 → 押し直しで 1 つ目が二重 | 編集のチェックポイントのチャンクごとのキー（1 つ目は同じキー → Shopify が前の配送を返す。2 つ目だけ回を増やす。D3g） | 24 時間を過ぎた押し直し・明細を変えた押し直し |
 | 途中停止（アプリクラッシュ） | 上に同じ | CP + 下書きが残れば再開容易 | Shopify 側の掃除は手動（孤児 Transfer） |
 | 同時実行（2 端末） | 二重 | 端末ローカル lock / CP のみ | **高**（分散ロックなし） |
 | trigger 重複 | Cron は snapshot のみ | 移管トリガーはユーザー操作 | Cron による移管二重はなし |
-| 入庫受領の再実行 | 二重受領・二重調整 | delta vs alreadyAccepted + 安定 appEventId + note マーカー + **確定のあとの伝票の読み直しが終わるまでロックを外さない**（読み直し失敗時は読み直せるまで確定不可。`receiveReloadGate.js`） | 比較的低い（2 端末同時は残る） |
-| apply-change 再送 | 二重 set | `appEventId` unique | 設計意図どおり |
+| 入庫受領の再実行 | 二重受領・二重調整 | delta vs alreadyAccepted + 安定 appEventId + note マーカー + **確定のあとの伝票の読み直しが終わるまでロックを外さない**（読み直し失敗時は読み直せるまで確定不可。`receiveReloadGate.js`）+ `inventoryShipmentReceive` の `@idempotent`（配送 + 読んだときの受け取り済みの数。読み直す前の押し直しを Shopify が 1 回にする。D3f） | 比較的低い（2 端末同時は残る） |
+| 入庫の受け取りの 250 分割の途中失敗（POS 入庫・出庫の全部拒否） | 1 つ目のチャンクは入ったのに、2 つ目以降が「在庫が無い」「数が多すぎる」で断られ、画面の代わりの道（有効化して `ns1`・予定まで削って `receive_capped`）が**新しいキー**で 1 つ目のチャンクをもう一度送る → 一部入庫だと二重に受け取る | 分ける前に明細を `shipmentLineItemId` の順に並べる（チャンクの中身とキーが読んだ順によらない）。2 つ目以降のチャンクの失敗は `ShipmentReceivePartialError`（`shipmentReceive.js`。文は代わりの道の見分けの文に当たらない日本語だけ・元の失敗は `cause`）にして投げる。画面は代わりの道へ進まず、入った分（`receivedItems`）だけ履歴に残し、拒否・メモの続きにも進まずに投げ直す → 必ず伝票を読み直す（`receiveReloadGate.js`。読み直せなければ確定不可）。次の確定は読み直した受け取り済みの数からの差分だけ | 不足の拒否（`reject`）が 250 件を超えて途中で止まったときは、入った拒否の分の出庫元への戻しは自動ではしない（読み直しのあとの拒否は残りの分だけ。手で確かめる）。2 端末同時は残る |
+| 入庫の受け取りがはっきり断られたあとの押し直し（POS 入庫・出庫の全部拒否） | 伝票の数が変わらないまま押し直すと、指紋も明細も同じ＝同じキー → Shopify が前の断りを返し続け、ほかの道（有効化など）が通ったあとも 24 時間進めない | `shipmentReceive.js` が操作・段・チャンク・回・明細ごとに断られた回数を覚え、回に `.rejN` を足す（有効化の `activateIdempotency.js` と同じ。はっきりした断りは何も書かれていないので新しいキーでも二重にならない）。通信の失敗・処理中・中身の違いでは増やさない | 回数は拡張が開いている間だけ覚える（閉じると 0 に戻る。前と同じ動き） |
+| 出庫の強制キャンセル（全部拒否で戻す・`executePseudoCancel_`）の押し直し | 全部拒否が Shopify で通ったのに応答が無かった（POS の 20 秒）、または拒否は通ったが出庫元への戻しが失敗・時間切れ → 押し直すと先頭で配送を読み直し、`unreceivedQuantity` が 0 なので「拒否するアイテムがありません」で戻り、**戻しへ進めない** | なし（前からの穴。#187 の見直しの P2） | **中**。直す案: 拒否する物が無くても、配送に拒否済みがあり、メモに戻しの記録が無ければ戻しだけを続ける（戻しのキーは配送の ID から作る）。在庫の数に関わるので別の ★ PR にする。それまでは Shopify の管理画面で拒否済みの数を見て、出庫元の在庫を手で戻す |
+| 管理画面の棚卸・発注・仕入れの押し直し | 二重の足し引き・二重の Transfer | 画面の `opKey` から作る `@idempotent`。結果が分からないときは同じキーのまま押し直す。取り消したあとは戻した回数で新しいキー（D3e） | タブ 2 つ・24 時間を過ぎた押し直しは未カバー |
+| apply-change 再送 | 二重 set | `appEventId` unique。サーバーの書き込みは `@idempotent`（同じ呼び出しの中の 429・5xx・処理中の送り直しを Shopify が 1 回にする。D3d） | 設計意図どおり（キーは 24 時間だけ。`appEventId` の守りはそのまま） |
 | ロス・仕入れ・調整の応答なし | 押し直しで新 ID → 二重 | 送る前に ID を端末へ保存し、完了かはっきりした断りまで同じ ID（D3c） | 2 端末は未カバー |
 | ロス・仕入れ・調整の一部だけ反映 | 押し直しで新 ID → 反映済みの分が二重 | ID を手放さず同じ ID で送る（サーバーは在庫を動かさない）。リセットで取りやめたときだけ ID を捨てる（D3c） | 取りやめ後に同じ明細を入れ直すと二重 |
 | 今の在庫数の読み取り失敗（delta） | 0 + delta で在庫を上書き | イベント前に 503 で止める（D3c） | — |
@@ -194,10 +204,14 @@ pending → applying → completed
   InventoryChangeEvent.appEventId
   Webhook 系 idempotencyKey
   入庫 receive の差分計算
+  POS 入庫・出庫の全部拒否の inventoryShipmentReceive と入庫の inventoryActivate の @idempotent（D3f。24 時間）
+  サーバー apply-change の inventorySetQuantities / inventoryActivate の @idempotent（D3d。24 時間）
+  管理画面の棚卸・発注から移管・仕入れの @idempotent（画面の opKey。D3e。24 時間）
+  POS 出庫の inventoryTransferCreate* / inventoryShipmentCreate / inventoryTransferSetItems / inventoryActivate の @idempotent（attemptId・編集の opId。D3g。24 時間）
 
 [弱い / 端末ローカル]
-  inventoryTransferCreate*（Shopify 側 idempotency key なし。アプリは CP + note マーカー）
-  inventoryShipmentCreate* / MarkInTransit（Transfer 回復後の Shipment 補完あり）
+  POS 出庫の CP + note マーカー（キーは 24 時間だけなので、こちらの守りも残す）
+  inventoryShipmentMarkInTransit / inventoryShipmentSetTracking（@idempotent の一覧に無い。同じキーで返った Shipment がもう下書きでなければ送らない）
   出庫 UI ロック（永続・分散なし）
 ```
 

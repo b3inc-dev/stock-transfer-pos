@@ -125,6 +125,13 @@ export function PurchaseConditions({
   }, []);
 
   const draftRestoredRef = useRef(false);
+  // 下書きの復元が終わったことを描き直しで知らせる（ref だけだと、ピッカーの初期表示が
+  // 最初の 1 文字の入力のときに走って枠が閉じた。12/23 T さん）
+  const [draftRestored, setDraftRestored] = useState(false);
+  const markDraftRestored = () => {
+    draftRestoredRef.current = true;
+    setDraftRestored(true);
+  };
   const supplierPickerInitializedRef = useRef(false);
 
   // 下書き復元
@@ -133,12 +140,12 @@ export function PurchaseConditions({
     (async () => {
       try {
         if (!SHOPIFY?.storage?.get) {
-          draftRestoredRef.current = true;
+          markDraftRestored();
           return;
         }
         const saved = await SHOPIFY.storage.get(PURCHASE_CONDITIONS_DRAFT_KEY);
         if (!saved || typeof saved !== "object") {
-          draftRestoredRef.current = true;
+          markDraftRestored();
           return;
         }
         let restored = false;
@@ -166,11 +173,11 @@ export function PurchaseConditions({
           toast("下書きを復元しました");
         }
         setTimeout(() => {
-          draftRestoredRef.current = true;
+          markDraftRestored();
         }, 100);
       } catch (e) {
         console.error("Failed to restore purchase conditions draft:", e);
-        draftRestoredRef.current = true;
+        markDraftRestored();
       }
     })();
   }, []);
@@ -253,12 +260,12 @@ export function PurchaseConditions({
   //   - 仕入先「未選択」の場合は開いた状態
   //   - 選択済みの場合は閉じた状態
   useEffect(() => {
-    if (!draftRestoredRef.current) return;
+    if (!draftRestored) return;
     if (supplierPickerInitializedRef.current) return;
     const hasSupplier = !!String(finalSupplierName || "").trim();
     setShowSupplierPicker(!hasSupplier);
     supplierPickerInitializedRef.current = true;
-  }, [finalSupplierName]);
+  }, [draftRestored, finalSupplierName]);
 
   // 配送業者（設定.carriers）から候補を作る
   const carriers = useMemo(() => {

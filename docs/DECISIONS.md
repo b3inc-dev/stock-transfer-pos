@@ -35,10 +35,11 @@
 
 | 層 | 方針 |
 |----|------|
-| Transfer create | Shopify API 側 idempotency key **なし**（従来どおり） |
+| Transfer create | POS 出庫（作成・下書き・Shipment・明細・有効化）も `@idempotent` を付けた（D3g。キーはチェックポイントの `attemptId`・編集は編集のチェックポイントの `opId`。24 時間だけ効くので、note の照会・チェックポイントの守りはそのまま） |
 | 二重タップ | `submitLockRef` |
 | 履歴 | `buildStableAppEventId` + DB unique |
-| 数量調整 | `InventoryChangeEvent.appEventId` |
+| 数量調整 | `InventoryChangeEvent.appEventId`。サーバーの Shopify への書き込み（`inventorySetQuantities`・`inventoryActivate`）には `@idempotent` も付ける（D3d） |
+| 管理画面の棚卸・発注・仕入れ | 画面の `opKey` から作る `@idempotent` のキー（D3e） |
 
 **意図**: 履歴・調整の再送安全性を先に固めた（Phase0/1）。
 
@@ -72,6 +73,103 @@
 **意図**: 応答が届かないまま新しい ID を発行すると、前の送信が届いていた場合に在庫がもう一度動く。サーバーは同じ ID の completed に 200 を返す（STATE_MACHINE §6）ので、同じ ID で送り直せば在庫は 1 回だけ動く。
 
 **残ギャップ**: 2 台の端末で同じ明細を別々に確定するのは防げない（端末ごとの保存）。`partial_failed` のあとにリセットして同じ明細を入れ直して確定すると、新しい ID として反映済みの分がもう一度動く（画面の文で止めるだけ）。`applying` のまま止まったイベントなど、印の無い結果待ちの操作は今もリセットできない（片づけはデータベースを直す）。
+
+### D3d. サーバー apply-change の在庫の書き込みに `@idempotent` を付ける（2026-11-23・1 段目）
+
+設計は [`IDEMPOTENT_MIGRATION.md`](./IDEMPOTENT_MIGRATION.md)（#107。T さん 11/23 4:40 承認・★）。その 5 章の 1 段目だけ。
+
+| 層 | 方針 |
+|----|------|
+| キー | `UUIDv5(c5bcfcd2-b8f6-422b-a82c-b16e257f07a2, "pst1|shop|操作の種類|操作の ID|段|チャンク|回")`。材料の並べ方は `extensions/common/idempotencyKey.js`（POS でも使える JS の SHA-1）。サーバーは `app/utils/idempotency-key.server.ts`（node:crypto）。同じ答えになることを `tests/fixtures/idempotency-key-vectors.json`（Python の `uuid.uuid5` で作った答え）で確かめる |
+| 操作の ID | `InventoryChangeEvent.id`（行の id。`appEventId` ではない）。`failed` の送り直しは行を作り直すので、24 時間の中でも前の失敗の答えが返らない |
+| 段・チャンク | 前に進む書き込み `set_fwd`・元に戻す書き込み `set_rb`・有効化 `activate:<置き場所>:<商品>:<初めの数>:<初めの数>`。チャンクは `i/n`（1 から） |
+| 回 | 呼ぶ場所ごと。書き込みは 1 回目 `main`・在庫が無いと断られたあと `ns1`・一時の失敗の丸ごとの呼び直し `tr1`。棚卸の STALE のあとの書き直しは `<回>.stale1`。有効化は `main`・`act_retry1`/`act_retry2`・`verify1`・`ns1`、はっきり断られるたびに `.rej1`… |
+| 同じキー | 429・5xx（`graphqlWithRetry`・`withGraphQLRetry`）と `IDEMPOTENCY_CONCURRENT_REQUEST`（1 秒・2 秒・4 秒待つ。`retryWhileIdempotencyConcurrent`）の送り直し。有効化の通信の失敗・トップの errors のあとの送り直し |
+| 返事 | `IDEMPOTENCY_KEY_PARAMETER_MISMATCH` と待ち切った `IDEMPOTENCY_CONCURRENT_REQUEST` は、はっきりした断りにしない → `partial_failed` + `application_uncertain`（POS は ID を手放さない。D3c）。応答に `idempotencyIssue` を足す（`errorCode` は `partial_failed` のまま）。新しいキーでは送り直さない。有効化で中身の違いが返ったら、その商品は有効化の失敗（`activate_failed`。在庫の数は書かない） |
+| 版 | **2026-01 のまま**（2026-01 では `@idempotent` は付けても付けなくてもよい）。配備の動きは変えない |
+
+**設計と違えたところ（1 つ）**: 設計 4.5 の表は「`isTransientError` の丸ごとの送り直し → 同じ（`main`）」。実装は **`tr1`（新しい回）**にした。この送り直しに来るのは、在庫が動いていないとはっきりしているとき（はっきり断られた・元に戻せた・読めずに止めた）だけで、結果が分からないときは `partiallyApplied` なので来ない。250 件を超えて先のチャンクを書いてから戻したあとに同じキーで送ると、Shopify は戻したチャンクに前の成功の答えだけを返して書かず、在庫が元のまま `completed` になる。`tr1` なら今までと同じく書き直す（`tests/apply-change-idempotency.test.mjs`）。
+
+**守りは足すだけ**: `appEventId`・`InventoryChangeEvent` の状態・`partial_failed` で止める決まりはそのまま（キーは 24 時間しか効かないため）。元に戻す書き込みの送り直しは今のまま 429 だけ（5xx も送り直すのは後の PR で決める）。
+
+**まだ付けていない所**: 管理画面（2 段目）・POS 入庫（3 段目）・POS 出庫（4 段目）・使っていないコード（5 段目）。`tests/idempotent-directive-guard.test.mjs` の `PENDING` に、ファイルごとの残りの数を持つ（付けたら減らす）。
+
+### D3e. 管理画面の在庫の書き込みに `@idempotent` を付ける（2026-11-23・2 段目）
+
+設計 [`IDEMPOTENT_MIGRATION.md`](./IDEMPOTENT_MIGRATION.md) の 4.6（K・L・M）と 5 章の 2 段目。
+
+| 層 | 方針 |
+|----|------|
+| 画面の ID（`opKey`） | **対象ごと**（仕入れ・発注は 1 件ごと、棚卸は `countId` + 動き + グループ）に UUID を作って持つ（`app/utils/admin-op-key.ts`・`use-admin-op-key.ts`）。在庫を書く操作の FormData に `opKey`・`opRound` を入れる。サーバーは答えに `opKeyResult` と送られてきた `opKey` をそのまま入れ、画面はその opKey を持つ対象だけを進める: `done`（成功がはっきり）→ 作り直して回を 0、`rejected`（はっきり断られた）→ 回だけ +1、`uncertain`（分からない）・答えに無い → どちらも変えない。画面に 1 つだけにしないのは、仕入れ X が「分からない」のまま別の仕入れ Y が成功すると X の opKey まで作り直され、X の押し直しが新しいキーになって二重に足されうるため（#110 の見直し B） |
+| 操作の種類 | `admin_inventory_count`・`admin_order_transfer`・`admin_purchase`（変えない） |
+| 操作の ID | `opKey` + 対象 + 動き（+ グループ）。棚卸 `countId:confirm|revert|confirm_all|revert_all:groupId`、発注 `entryId:approve`、仕入れ `entryId:receive|cancel`。部品は `encodeURIComponent` して `:` でつなぐ |
+| 段・チャンク | 棚卸 `set`・`i/n`（250 件ずつ）、発注 `transfer_ready`・`transfer_draft`（`inventoryTransferCreateAsReadyToShip` がこの版に無いときの代わり。違う mutation なので段を分ける）・`1/1`、仕入れ `adjust`・`1/1`。**設計 4.6 の M は `ci/n`** だが、前のコードが分けずに 1 回で送っているので、この段では分けない（仕入れ 1 件の明細は 250 件より少ない前提。推測。250 件を超えると Shopify に断られて `rejected` になり、在庫は動かない） |
+| 回 | 「戻した回数」+ `.rejN`（画面の `opRound`）。戻した回数は**サーバーがデータに持つ**: 棚卸は `idempotencyRevertRound`（グループの取り消し・一括の取り消しで +1）、発注は `idempotencyRevertRound`（承認の取り消しで +1）。0 回なら `main`、1 回目から `rv1`… 書いて戻したあとに同じ中身を送るとき（確定 → 取り消し → 確定、承認 → 取り消し → 承認）は、画面の `opKey` が同じでも必ず新しいキーになる（設計 3.1）。仕入れは取り消すと `cancelled` で終わり、確定し直す道が無いので持たない |
+| 同じキー | 429・503（`withGraphQLRetry`）と `IDEMPOTENCY_CONCURRENT_REQUEST`（1 秒・2 秒・4 秒）の送り直し。結果が分からないまま押し直したとき（`opKey` も回も変わらない） |
+| 返事 | `IDEMPOTENCY_KEY_PARAMETER_MISMATCH`・待ち切った処理中・トップの errors・通信の例外は `uncertain`（新しいキーで送らない。画面に「Shopify で確かめてから、読み込み直さずに押し直す」を出す） |
+| 発注の承認 | **はっきり断られた（userErrors）ときだけ**、前と同じく Transfer なしで承認を続ける。作れたか分からないとき（@idempotent の返事・トップの errors・通信の失敗などの例外）は承認を止めて `uncertain`。下書きで作り直す代わりの道は、`inventoryTransferCreateAsReadyToShip` が「この版に無い」とエラーの文ではっきり分かるときだけ（前は例外なら何でも進んでいた。通信の失敗で進むと別のキーになり、Transfer が 2 つできうる。#110 の見直し C） |
+| 記録の保存の失敗 | 在庫・移管を書いたあとの記録（metafield）の保存が断られた・失敗したときは `uncertain`（棚卸・仕入れの確定と取り消し・発注の承認。`metafieldsSetError`）。前は答えを見ずに成功にしていたので、画面が opKey を作り直し、記録は前のまま → 押し直しが新しいキー → Transfer が 2 つ／在庫が 2 回足される穴があった（#110 の見直し A）。同じ opKey で押し直すと Shopify は書かずに前の答えを返し、記録だけが書き直される |
+| `changeFromQuantity` | 仕入れの `inventoryAdjustQuantities` に `changeFromQuantity: null`（確かめない。D9）をはっきり書く（2026-04 で必須）。棚卸は前から `null` を書いている |
+| 版 | **2026-01 のまま** |
+
+**古い画面**: `opKey` が無い・形が違うときは呼ぶたびに新しい ID（`adhoc-…`）。今と同じ動きで、守りは増えない。
+
+**防げないもの**: タブを 2 つ開いて同じ確定を押す（`opKey` がタブごと）。**画面を読み込み直してからの押し直し**（opKey が新しくなる。仕入れは足し引きなので二重になりうる。画面の文で「読み込み直さずに」と案内する）。24 時間を過ぎた押し直し。発注の承認で「仕入に反映」を選んでいて、記録の保存の失敗のあとに押し直すと、仕入れの予定（在庫は動かない記録）がもう 1 つできる（前からの動き）。POS が同じ記録（発注の metafield など）を書き直して `idempotencyRevertRound` を落としたとき（推測。その場合も画面の `opKey` は成功で作り直すので、ふつうの使い方では同じキーにならない）。一括の取り消し（`reset_stocktake_all`）がグループごとの失敗を見ずに進む動きは前からのもので、この段では変えていない。
+
+**まだ付けていない所**: POS 入庫（3 段目）・POS 出庫（4 段目）・使っていないコード（5 段目）。
+
+### D3f. POS 入庫の受け取り・有効化に `@idempotent` を付ける（2026-11-23・3 段目）
+
+設計 [`IDEMPOTENT_MIGRATION.md`](./IDEMPOTENT_MIGRATION.md) の 4.4（G・H）・4.3（F の入庫）と 5 章の 3 段目。
+
+| 層 | 方針 |
+|----|------|
+| 部品 | 受け取り（`inventoryShipmentReceive`）は `extensions/common/shipmentReceive.js` の 1 つにまとめた。入庫（`inboundApi.js`）と出庫の「全部拒否で戻す」（`ModalOutbound.jsx`）の 2 つの写しはこれを呼ぶだけ。250 件ずつに分ける・reason なしで送り直す、は前の出庫の写しと同じ（入庫の写しは前は分けていなかった。250 件を超えると Shopify に断られていた） |
+| 消した道 | 毎回まず試していた `inventoryShipmentReceiveItems`（2026-01 に無い mutation。毎回エラーになってから `inventoryShipmentReceive` に進んでいた） |
+| 操作の種類 | 入庫 `inbound_receive`・出庫の全部拒否 `outbound_reject_all` |
+| 操作の ID | 配送の ID + `#` + **伝票を読んだときの各明細の「ID:受け取り済み:拒否済み」**（順番によらない）。入庫は確定のあと伝票を読み直すまでロックを外さない（`receiveReloadGate.js`）ので、読み直したあとは受け取り済みが変わって新しいキー、読み直す前の押し直し（応答なし・時間切れのあと）だけ同じキーになる |
+| 段・チャンク | `receive_v2`・`receive_capped`（予定を超えた分を外して送り直す）・`reject`（不足分の拒否）。reason なしで送り直すときは `receive_v2b`（ほかは `<段>_b`）。チャンクは 250 件ずつ `i/n` |
+| 回 | 呼び出し側の回（`main`、在庫が無いと断られて有効化したあとは `ns1`）+ `.` + **送る明細の指紋**（ID:数:reason） |
+| 返事 | `IDEMPOTENCY_CONCURRENT_REQUEST` は 1 秒・2 秒・4 秒待って同じキー（全部で 20 秒まで）。待ち切った・`IDEMPOTENCY_KEY_PARAMETER_MISMATCH` は `ShipmentReceiveIdempotencyError`（送り直さない）。文は画面の「在庫が無い」「数が多すぎる」の見分けの文に当たらないようにしてある（当たると有効化や予定を外す道へ進んでしまう） |
+| 有効化（F・入庫） | `inventoryActivate` に `@idempotent`。種類 `pos_activate`、操作の ID は**有効化の呼び出しごとに新しい ID**、段 `activate:<置き場所>:<商品>:-:-`（サーバーと同じ形）、回は `main`・はっきり断られるたびに `.rejN`。通信の失敗・処理中の送り直しは同じキー。中身の違いはその商品の失敗にする |
+| 版 | **2026-01 のまま** |
+
+**設計と違えたところ（1 つ）**: 設計 4.3 の F（入庫）は「親の操作の ID」でした。実装は**有効化の呼び出しごとの ID**にしました。POS の有効化は初めの数を渡さないので、2 回動いても在庫の数は変わらず（「もう使える」になるだけ）、親の ID を有効化の部品まで通す手間に見合わないためです。
+
+**守りは足すだけ**: 送る数は「受け取りたい数 − もう受け取った数」の差分、確定のあとの読み直しのロック、履歴の `appEventId`（`buildInboundReceiveLogAppEventId`）はそのまま。キーは 24 時間しか効かない。2 台の端末で同じ配送を受け取るのは今も防げない（端末ごとに読んだ数が同じなら同じキーになるので、同じ中身なら Shopify が 1 回にする。推測）。
+
+**見張り**: `tests/idempotent-directive-guard.test.mjs` の `PENDING` を「ファイル → mutation → 数」にした。5 段目（#109）で消える所は `PENDING_UNTIL_STAGE_5` に持ち、「全部残る」か「全部消える」の両方を通す（#109 とこの段のどちらが先に main に入っても、見張りを直さずに通る）。
+
+**まだ付けていない所**: POS 出庫（4 段目。`ModalOutbound.jsx` の作成・下書き・Shipment・明細・有効化）→ D3g で付けた。
+
+### D3g. POS 出庫の作成・下書き・Shipment・明細・有効化に `@idempotent` を付ける（2026-11-23・4 段目）
+
+設計 [`IDEMPOTENT_MIGRATION.md`](./IDEMPOTENT_MIGRATION.md) の 4.1（A〜D）・4.2（E）・4.3（F の出庫）と 5 章の 4 段目。部品は `extensions/stock-transfer-tile/src/outboundIdempotency.js`（キー・送り方）と `outboundCreateCheckpoint.js`（チェックポイント）。
+
+| 層 | 方針 |
+|----|------|
+| 作成（A・B・C・D） | 種類 `outbound_create`、操作の ID はチェックポイントの `attemptId`、段 `transfer_ready`（A）・`transfer_draft_for_ready`（B）・`transfer_draft`（C）・`shipment`（D）、チャンク `i/n`、回は `rounds[i].transfer`・`rounds[i].shipment`（0 は `main`、断られるたびに `rej1`…）。時間切れのあとの Shipment の補完（`afterRecoveredChunk`）も作成のときと同じキー |
+| 回を増やす | **はっきり断られた（userErrors）ときだけ**、そのチャンクの回を 1 つ増やして端末に残してから投げ直す。時間切れ・通信の失敗・5xx・処理中では増やさない（同じキー）。成功するとチェックポイントは消えるので、取り消したあとの作り直しは新しい `attemptId`（新しいキー） |
+| チェックポイントの形 | `v: 1` のまま `rounds`・`startedAt` を足した。前の形（どちらも無い）も読める（0 回・時刻は分からない） |
+| 24 時間 | note の照会（`[pos-cp:…]`）はそのまま。**23 時間より古い続きで note の照会ができないときは作らない**（キーがもう効かないかもしれないため。`startedAt` の無い前の形は前と同じ動き） |
+| 返事 | `IDEMPOTENCY_CONCURRENT_REQUEST` は 1・2・4 秒待って同じキー（全部で 20 秒まで）。待ち切った・`IDEMPOTENCY_KEY_PARAMETER_MISMATCH` は `OutboundIdempotencyError`（送り直さない・回も増やさない・「Shopify で確かめて」）。**このときは READY の代わりの下書き（B）へ進まない**（前の A が通っていたら二重の在庫移動になる） |
+| 編集・配送の追加（E と D） | 種類 `outbound_edit`。作成と同じ形の小さな「編集のチェックポイント」に、動き（`edit_in_transit`・`add_shipment_ready` など 8 つ）+ Transfer + 明細の指紋と `opId` を**送る前に**残す。同じ指紋の押し直しは同じ `opId`、成功で消す、断られたら `<段>@<チャンク>` の回を増やす、23 時間より古いものは使わない。段 `set_items`・`shipment`、チャンク `i/n` |
+| 編集のチェックポイントの入れ物（#114 の見直し P2-1） | **動き + Transfer ごとに分ける**（`stock_transfer_pos_outbound_edit_cp_v2\|<動き>\|<Transfer>`）。1 つの入れ物だと、配送の追加が時間切れ（じつは通っていた）→ 別の Transfer の下書き保存で上書き・成功で消える → 戻って押し直す、で新しい `opId` になり配送が 2 つになりうるため（編集には作成の note の照会のような守りが無い）。残った入れ物は一覧（`stock_transfer_pos_outbound_edit_cp_index_v1`）で 7 日より古いもの・30 を超えた古いものから片付ける。`…_v1` の 1 つの入れ物は出していないので読み替えない |
+| 配送を作る動きの古い続き（P2-2） | 配送を作る動き（配送の追加 3 つ・`edit_in_transit` の新しい配送）で、結果の分からない前の続きを**使わずに**新しい `opId` にするとき（23 時間より古い・明細を変えた・配送の中身の違いで止まった）は、**一度だけ**「前回の配送ができていないか管理画面で確かめて」と出して止める（`OutboundEditStaleWarning`・配送は送らない。確定の道では、この前に宛先の在庫追跡の有効化が先に走ることがあるが、2 回目は在庫レベルの確認で飛ばすので害はない）。次の押し直しで新しい `opId`。**同じ Transfer で配送を作る別の動きに切り替えたとき**（例: 配送の追加の在庫移動中が時間切れ → 同じ画面で下書き保存か配送準備完了）も、そちらの入れ物に結果が分からず（`outcome: unknown`）まだ注意していない（`warnedAt` が無い）続きがあれば、同じく一度だけ注意して止め、その入れ物に `warnedAt` を付ける（#115 の見直し P2。入れ物は消さないので、元のボタンに戻った押し直しは同じキー）。`edit_in_transit` で今ある Shipment を選んだ続きは配送を作らないので見ない（入れ物の `createsShipment`）。逆に、`edit_in_transit` の新しい配送の続き（結果が分からず未注意）を、今ある Shipment を選んだ押し直しで上書きするときも、上書きの前に一度注意して止める（`staleReason: "existing_shipment"`。#115 の 2 回目の見直し P3。注意なしに配送を作る続きが消える道をなくす）。前の続きが「明細の書き換えか 1 つ目の配送ではっきり断られた」だけ（配送はまだ無い）なら出さない。明細の書き換えだけの動きは出さない（何度送っても同じ形になる） |
+| 編集の中身の違い（P3-3） | `IDEMPOTENCY_KEY_PARAMETER_MISMATCH` に送った所の印（`outboundMismatchTag`）を付ける。明細の書き換え（`set_items`）なら回を増やす（次の押し直しは新しいキー。250 件以下で明細の並びが変わると 23 時間止まっていた）。配送（`shipment`）ならその続きを使わない（文で確かめてと出しているので、次は注意を重ねずに新しい `opId`）。作成のチェックポイントは印を見ない（前と同じ） |
+| 今ある Shipment を発送済みにする（P3-4） | `edit_in_transit` で今ある Shipment を選んだ道は、送る前に状態を読み、もう下書きでなければ `inventoryShipmentMarkInTransit` を送らない（`@idempotent` に対応していないので、2 回目は断られて止まっていた）。読めないときは前と同じく送る |
+| 同じキーの押し直しで返った Shipment | もう下書きでない（前の押し直しで IN_TRANSIT まで進んでいた）ときは、追跡番号・発送済みにする所を飛ばす（もう一度送ると断られる） |
+| 250 件を超えて分けるとき | 分ける前に `inventoryItemId` の順に並べ、補足（`lineItemsMeta`）は ID で付け直す（チャンクの中身とキーを読んだ順によらず同じにする。前は補足の並びがずれることがあった）。250 件以下は並べ替えない |
+| 有効化（F・出庫） | 入庫と同じ: 種類 `pos_activate`、有効化の呼び出しごとに新しい ID。初めの数を渡すときは段に入れる（`activate:<置き場所>:<商品>:<数>:<数>`）。2 回目の呼び出しは在庫レベルがあれば先の確認で飛ばすので、初めの数が二重に入ることはない |
+| 版 | **2026-01 のまま** |
+
+**設計と違えたところ（1 つ）**: 設計 4.2 は「操作の ID = transferId + 編集を始めたときに読んだ明細の指紋」でした。実装は**作成と同じく送る前に残す ID（`opId`）**にしました。編集を始める所が画面のあちこちにあり、送る直前に読み直す形にすると、配送の追加の押し直しで前の形（配送の数）が変わって新しいキーになり、配送が 2 つになりうるためです。「同じ押し直しは同じキー・新しい編集は新しいキー・A → B → A の 3 回目は新しいキー」は同じです。
+
+**守りは足すだけ**: `submitLockRef`・指紋と `attemptId`・note の照会・`nextChunkIndex` と `created[]`・250 件ずつの複数の Transfer はそのまま。
+
+**残ること**: 2 台の端末で同じ出庫を確定する（ID が端末ごと）。24 時間を過ぎた押し直し。編集の押し直しの間に別の端末が同じ Transfer の明細を変えたとき、同じキーの押し直しは書かれない（前の答えだけ返る）。
+
+**見張り**: `tests/idempotent-directive-guard.test.mjs` の `PENDING` は空になった（使っている所は全部付けた）。残りは 5 段目（#109）で消える所だけ。
 
 ## D4. POS GraphQL は短 timeout、サーバーは 429 リトライ
 
