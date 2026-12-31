@@ -3,8 +3,7 @@ import { memo } from "preact/compat";
 import { useState, useMemo, useEffect, useCallback, useRef } from "preact/hooks";
 import {
   searchVariants,
-  readLossEntries,
-  writeLossEntries,
+  addLossEntry,
   fetchVariantAvailable,
   resolveVariantByCode,
   fetchSettings,
@@ -740,14 +739,8 @@ export function LossProductList({ conds, onBack, onAfterConfirm, setHeader, setF
           quantity: Math.abs(Number(l.qty) || 0),
         };
       });
-      // 既存のエントリを取得して連番を決定
-      const existing = await readLossEntries();
-      const existingCount = Array.isArray(existing) ? existing.length : 0;
-      const lossName = `#L${String(existingCount + 1).padStart(4, "0")}`;
-      
       const entry = {
         id: lossEntryId,
-        lossName, // 連番表示用の名称を追加
         locationId: conds.locationId,
         locationName: conds.locationName ?? "",
         date: conds.date ?? "",
@@ -759,7 +752,9 @@ export function LossProductList({ conds, onBack, onAfterConfirm, setHeader, setF
         createdAt: new Date().toISOString(),
         adjustmentGroupId: null,
       };
-      await writeLossEntries([entry, ...existing]);
+      // 履歴は目次といちばん新しいチャンクだけ読み書きする（連番 #L も addLossEntry が付ける）。
+      // 同じ ID がもうあれば書かないので、20 秒で切れたあとの押し直しでも二重に載らない
+      await addLossEntry(entry);
       await clearLocationDraft(SHOPIFY?.storage, LOSS_DRAFT_KEY, locationIdRef.current);
       if (SHOPIFY?.storage?.delete) {
         await SHOPIFY.storage.delete(LOSS_CONDITIONS_DRAFT_KEY);

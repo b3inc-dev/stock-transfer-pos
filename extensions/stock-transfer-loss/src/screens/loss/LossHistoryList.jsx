@@ -2,9 +2,8 @@ import { useState, useMemo, useCallback, useEffect, useRef } from "preact/hooks"
 import {
   readLossEntriesFirstPage,
   readLossEntriesPage,
-  readLossEntriesFull,
   readLossEntryById,
-  writeLossEntries,
+  updateLossEntryById,
   fetchLocations,
   fetchVariantImage,
   fetchSettings,
@@ -374,13 +373,10 @@ export function LossHistoryList({ onBack, locations: locationsProp = [], setLoca
             delta: d.delta,
           })),
         });
-        const full = await readLossEntriesFull();
-        const updated = full.map((e) =>
-          e.id === latest.id
-            ? { ...e, status: "cancelled", cancelledAt: new Date().toISOString() }
-            : e
-        );
-        await writeLossEntries(updated);
+        // その記録が入っているチャンク 1 つだけを書き直す（全部の書き直しは件数が増えると 20 秒で切れる）
+        const cancelledAt = new Date().toISOString();
+        const updated = await updateLossEntryById(latest.id, (e) => ({ ...e, status: "cancelled", cancelledAt }));
+        if (!updated) throw new Error("ロスの記録が見つかりません（在庫は戻しました）");
         const result = await readLossEntriesFirstPage();
         const raw = Array.isArray(result.entries) ? result.entries : [];
         fullEntriesByIdRef.current = new Map(raw.map((e) => [e.id, e]));
