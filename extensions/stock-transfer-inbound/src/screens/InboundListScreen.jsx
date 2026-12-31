@@ -20,6 +20,9 @@ import {
   mergeInboundOverIntoTransfers_,
   buildInboundOverItemIndex_,
   receiveShipmentWithFallbackV2,
+  buildShipmentReceiveOperation,
+  INBOUND_RECEIVE_KIND,
+  isShipmentReceivePartialError,
   appendInventoryTransferNote_,
   buildInboundNoteLine_,
   transferNoteAlreadyRestoredOrigin,
@@ -1498,12 +1501,20 @@ export function InboundListScreen({
 
         // 伝票明細はShopifyの在庫移管に含まれるため、通常は入庫先で既に有効化されている想定。受領を先に試し、失敗時のみ有効化してリトライする。
         const allInventoryItemIds = [...new Set(rows.map((r) => String(r.inventoryItemId || "").trim()).filter(Boolean))];
+        // @idempotent の操作: 配送 + 伝票を読んだときの受け取り済み・拒否済みの数（docs/IDEMPOTENT_MIGRATION.md 4.4）。
+        // 確定のあとは伝票を読み直すまでロックを外さないので、読み直さずに同じ中身を送り直すときだけ同じキーになる
+        const receiveOp = buildShipmentReceiveOperation({ kind: INBOUND_RECEIVE_KIND, shipmentId: shipment.id, readLines: rows });
         let receivedItemsForLog = [];
+        // 250 件を超えて 2 つ目以降のチャンクで断られた（前のチャンクはもう入っている）。代わりの道へ進まず、
+        // 入った分だけ履歴に残して投げ直す → 伝票を読み直させる（docs/STATE_MACHINE.md §7）
+        let partialReceiveError = null;
         if (plannedItems.length > 0) {
           try {
-            await receiveShipmentWithFallbackV2({ shipmentId: shipment.id, items: plannedItems });
+          try {
+            await receiveShipmentWithFallbackV2({ shipmentId: shipment.id, items: plannedItems, op: receiveOp, stage: "receive_v2" });
             receivedItemsForLog = plannedItems;
           } catch (e) {
+            if (isShipmentReceivePartialError(e)) throw e;
             const msg = String(e?.message || e || "");
             const isNotStockedAtDest = /配送先|not stocked|inventory.*location|アイテムの在庫がありません|no inventory at/i.test(msg);
             if (isNotStockedAtDest && allInventoryItemIds.length > 0) {
@@ -1532,7 +1543,8 @@ export function InboundListScreen({
                 const errMsg = actResult?.message || "在庫の有効化に失敗しました";
                 throw new Error(`入庫先で在庫を有効化できませんでした。${errMsg} しばらくしてから再度「確定」を押してください。`);
               }
-              await receiveShipmentWithFallbackV2({ shipmentId: shipment.id, items: plannedItems });
+              // 在庫が無いと断られたあとに同じ中身で送り直すので回を増やす（同じキーだと前の断りが返る）
+              await receiveShipmentWithFallbackV2({ shipmentId: shipment.id, items: plannedItems, op: receiveOp, stage: "receive_v2", round: "ns1" });
               receivedItemsForLog = plannedItems;
             } else if (!/quantity|unreceived|exceed|max|greater|less/i.test(msg)) {
               throw e;
@@ -1555,7 +1567,7 @@ export function InboundListScreen({
               return { shipmentLineItemId, quantity: deltaPlanned };
             }).filter((x) => x.shipmentLineItemId && x.quantity > 0);
             if (cappedItems.length > 0) {
-              await receiveShipmentWithFallbackV2({ shipmentId: shipment.id, items: cappedItems });
+              await receiveShipmentWithFallbackV2({ shipmentId: shipment.id, items: cappedItems, op: receiveOp, stage: "receive_capped" });
               receivedItemsForLog = cappedItems;
             }
             if (overflowMap.size > 0) {
@@ -1576,8 +1588,14 @@ export function InboundListScreen({
             }
             }
           }
+          } catch (e) {
+            if (!isShipmentReceivePartialError(e)) throw e;
+            partialReceiveError = e;
+            receivedItemsForLog = e.receivedItems || [];
+          }
         }
         if (receivedItemsForLog.length > 0) {
+          try {
           const transferIdStr = String(transferId || "").trim();
           const transferIdMatch = transferIdStr.match(/(\d+)$/);
           const transferIdForUri = transferIdMatch ? transferIdMatch[1] : transferIdStr;
@@ -1587,7 +1605,7 @@ export function InboundListScreen({
           }).filter((d) => d && d.inventoryItemId && d.delta > 0);
           if (inboundDeltas.length > 0) {
             const destinationLocationNameForLog = String(transferForShipment?.destinationName || transferForShipment?.destination?.name || inbound?.selectedDestinationName || "").trim();
-            await logInventoryChangeToApi({
+            const logPromise = logInventoryChangeToApi({
               activity: "inbound_transfer",
               locationId: locationGid,
               locationName: destinationLocationNameForLog,
@@ -1600,11 +1618,22 @@ export function InboundListScreen({
                 finalize,
               }),
             });
+            // 全部入ったときは記録を待たずに進む（12/26 T さん: 確定中が約 1 分・戻るも押せない）。appEventId は安定。
+            // 一部だけ入ったときは前と同じく待つ（読み直しの前に記録を残す）。
+            if (partialReceiveError) await logPromise;
+            else logPromise.catch((e) => toast(`入庫はできました。履歴の記録に失敗しました: ${toUserMessage(e)}`));
+          }
+          } catch (logErr) {
+            // 一部だけ入ったときは、履歴の失敗より「一部だけ入った」を先に知らせる（読み直しは必ずさせる）
+            if (!partialReceiveError) throw logErr;
+            console.warn("[inbound] 一部入庫の履歴の記録に失敗", logErr);
           }
         }
+        // 一部だけ入った: 拒否・メモ・確定の続きには進まない。投げ直して伝票を読み直させる
+        if (partialReceiveError) throw partialReceiveError;
 
         if (finalize && rejectedItems.length > 0) {
-          await receiveShipmentWithFallbackV2({ shipmentId: shipment.id, items: rejectedItems });
+          await receiveShipmentWithFallbackV2({ shipmentId: shipment.id, items: rejectedItems, op: receiveOp, stage: "reject" });
           const originLocationId = String(transferForShipment?.originLocationId || transferForShipment?.origin?.location?.id || inbound?.selectedOriginLocationId || "").trim() || null;
           if (originLocationId) {
             rejectedDeltas = rejectedItems.map((rejected) => {
@@ -1711,16 +1740,27 @@ export function InboundListScreen({
         const allInventoryItemIdsMulti = [...new Set(rows.map((r) => String(r.inventoryItemId || "").trim()).filter(Boolean))];
         const overflowMap = new Map();
         const multiReceivedDeltas = [];
+        // @idempotent の操作は配送ごと（配送 + 伝票を読んだときの数。docs/IDEMPOTENT_MIGRATION.md 4.4）
+        const receiveOpByShip = new Map();
+        byShipment.forEach((sRows, sid) => {
+          receiveOpByShip.set(sid, buildShipmentReceiveOperation({ kind: INBOUND_RECEIVE_KIND, shipmentId: sid, readLines: sRows }));
+        });
+        // 250 件を超えて 2 つ目以降のチャンクで断られた（前のチャンクはもう入っている）。代わりの道へ進まず、
+        // 入った分だけ履歴に残して投げ直す → 伝票を読み直させる（docs/STATE_MACHINE.md §7）
+        let partialReceiveErrorMulti = null;
         for (const [sid, sRows] of byShipment) {
           const plannedItems = plannedByShip.get(sid) || [];
           if (plannedItems.length === 0) continue;
+          const receiveOp = receiveOpByShip.get(sid);
           try {
-            await receiveShipmentWithFallbackV2({ shipmentId: sid, items: plannedItems });
+          try {
+            await receiveShipmentWithFallbackV2({ shipmentId: sid, items: plannedItems, op: receiveOp, stage: "receive_v2" });
             for (const p of plannedItems) {
               const row = rowByLineId.get(String(p.shipmentLineItemId || "").trim());
               if (row) multiReceivedDeltas.push({ inventoryItemId: String(row.inventoryItemId || "").trim(), delta: p.quantity });
             }
           } catch (e) {
+            if (isShipmentReceivePartialError(e)) throw e;
             const msg = String(e?.message || e || "");
             const isNotStockedAtDest = /配送先|not stocked|inventory.*location|アイテムの在庫がありません|no inventory at/i.test(msg);
             if (isNotStockedAtDest && allInventoryItemIdsMulti.length > 0) {
@@ -1749,7 +1789,8 @@ export function InboundListScreen({
                 const errMsg = actResultMulti?.message || "在庫の有効化に失敗しました";
                 throw new Error(`入庫先で在庫を有効化できませんでした。${errMsg} しばらくしてから再度「確定」を押してください。`);
               }
-              await receiveShipmentWithFallbackV2({ shipmentId: sid, items: plannedItems });
+              // 在庫が無いと断られたあとに同じ中身で送り直すので回を増やす
+              await receiveShipmentWithFallbackV2({ shipmentId: sid, items: plannedItems, op: receiveOp, stage: "receive_v2", round: "ns1" });
               for (const p of plannedItems) {
                 const row = rowByLineId.get(String(p.shipmentLineItemId || "").trim());
                 if (row) multiReceivedDeltas.push({ inventoryItemId: String(row.inventoryItemId || "").trim(), delta: p.quantity });
@@ -1774,7 +1815,7 @@ export function InboundListScreen({
               return { shipmentLineItemId, quantity: deltaPlanned };
             }).filter((x) => x.shipmentLineItemId && x.quantity > 0);
             if (cappedItems.length > 0) {
-              await receiveShipmentWithFallbackV2({ shipmentId: sid, items: cappedItems });
+              await receiveShipmentWithFallbackV2({ shipmentId: sid, items: cappedItems, op: receiveOp, stage: "receive_capped" });
               for (const p of cappedItems) {
                 const row = sRows.find((r) => String(r.shipmentLineItemId || "").trim() === String(p.shipmentLineItemId || "").trim());
                 if (row) multiReceivedDeltas.push({ inventoryItemId: String(row.inventoryItemId || "").trim(), delta: p.quantity });
@@ -1782,8 +1823,19 @@ export function InboundListScreen({
             }
             }
           }
+          } catch (e) {
+            if (!isShipmentReceivePartialError(e)) throw e;
+            partialReceiveErrorMulti = e;
+            for (const p of e.receivedItems || []) {
+              const row = rowByLineId.get(String(p.shipmentLineItemId || "").trim());
+              if (row) multiReceivedDeltas.push({ inventoryItemId: String(row.inventoryItemId || "").trim(), delta: p.quantity });
+            }
+            // 残りの配送にも進まない（読み直してから、もう一度確定してもらう）
+            break;
+          }
         }
         if (multiReceivedDeltas.length > 0 && locationGid) {
+          try {
           const merged = new Map();
           multiReceivedDeltas.forEach((d) => {
             if (!d.inventoryItemId || d.delta <= 0) return;
@@ -1796,7 +1848,7 @@ export function InboundListScreen({
             const transferIdMatch = transferIdStr.match(/(\d+)$/);
             const transferIdForUri = transferIdMatch ? transferIdMatch[1] : transferIdStr;
             const destinationLocationNameForLog = String(transferForShipment?.destinationName || transferForShipment?.destination?.name || inbound?.selectedDestinationName || "").trim();
-            await logInventoryChangeToApi({
+            const logPromise = logInventoryChangeToApi({
               activity: "inbound_transfer",
               locationId: locationGid,
               locationName: destinationLocationNameForLog,
@@ -1809,11 +1861,20 @@ export function InboundListScreen({
                 finalize,
               }),
             });
+            // 全部入ったときは記録を待たずに進む（12/26 T さん: 確定中が約 1 分・戻るも押せない）。appEventId は安定。
+            // 一部だけ入ったときは前と同じく待つ（読み直しの前に記録を残す）。
+            if (partialReceiveErrorMulti) await logPromise;
+            else logPromise.catch((e) => toast(`入庫はできました。履歴の記録に失敗しました: ${toUserMessage(e)}`));
+          }
+          } catch (logErr) {
+            if (!partialReceiveErrorMulti) throw logErr;
+            console.warn("[inbound] 一部入庫の履歴の記録に失敗", logErr);
           }
         }
+        if (partialReceiveErrorMulti) throw partialReceiveErrorMulti;
         for (const [sid, rejItems] of rejectedByShip) {
           if (!finalize || rejItems.length === 0) continue;
-          await receiveShipmentWithFallbackV2({ shipmentId: sid, items: rejItems });
+          await receiveShipmentWithFallbackV2({ shipmentId: sid, items: rejItems, op: receiveOpByShip.get(sid), stage: "reject" });
         }
         const originLocationId = String(transferForShipment?.originLocationId || transferForShipment?.origin?.location?.id || inbound?.selectedOriginLocationId || "").trim() || null;
         if (originLocationId && finalize) {
@@ -2069,6 +2130,8 @@ export function InboundListScreen({
         : "";
       const noteToAppend = String(fullNote || "").trim();
 
+      // 画面を移る前に下書きを消し終える（移った先で確定済みの下書きを読み戻さない。12/23）
+      await clearInboundDraft({ locationGid, transferId, shipmentId: shipment.id }).catch(() => {});
       toast(finalize ? "入庫を完了しました" : "一部入庫を確定しました");
       setDraftSavedAt(null);
       if (!isMultipleMode && finalize && typeof onAfterReceive === "function") onAfterReceive(transferId).catch(() => {});
@@ -2080,7 +2143,6 @@ export function InboundListScreen({
               if (!ok) toast("管理画面メモへの追記に失敗しました");
             })
           : Promise.resolve(),
-        clearInboundDraft({ locationGid, transferId, shipmentId: shipment.id }).catch(() => {}),
         refreshPending().catch(() => {}),
         // 入庫完了は画面を閉じるので、読み直しはこれまでどおり裏で行う
         finalize ? reloadShipmentForReceive().catch(() => {}) : Promise.resolve(),

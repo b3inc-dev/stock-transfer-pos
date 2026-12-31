@@ -117,6 +117,13 @@ export function OrderConditions({
 
   // 下書き復元用フラグ
   const draftRestoredRef = useRef(false);
+  // 下書きの復元が終わったことを描き直しで知らせる（ref だけだと、ピッカーの初期表示が
+  // 最初の 1 文字の入力のときに走って枠が閉じた。12/23 T さん）
+  const [draftRestored, setDraftRestored] = useState(false);
+  const markDraftRestored = () => {
+    draftRestoredRef.current = true;
+    setDraftRestored(true);
+  };
   const destinationPickerInitializedRef = useRef(false);
 
   // 下書き復元
@@ -125,12 +132,12 @@ export function OrderConditions({
     (async () => {
       try {
         if (!SHOPIFY?.storage?.get) {
-          draftRestoredRef.current = true;
+          markDraftRestored();
           return;
         }
         const saved = await SHOPIFY.storage.get(ORDER_CONDITIONS_DRAFT_KEY);
         if (!saved || typeof saved !== "object") {
-          draftRestoredRef.current = true;
+          markDraftRestored();
           return;
         }
         let restored = false;
@@ -174,11 +181,11 @@ export function OrderConditions({
           toast("下書きを復元しました");
         }
         setTimeout(() => {
-          draftRestoredRef.current = true;
+          markDraftRestored();
         }, 100);
       } catch (e) {
         console.error("Failed to restore order conditions draft:", e);
-        draftRestoredRef.current = true;
+        markDraftRestored();
       }
     })();
   }, []);
@@ -275,12 +282,12 @@ export function OrderConditions({
   //   - 仕入先「未選択」（ID・その他とも空）の場合は開いた状態
   //   - 選択済みの場合は閉じた状態
   useEffect(() => {
-    if (!draftRestoredRef.current) return;
+    if (!draftRestored) return;
     if (destinationPickerInitializedRef.current) return;
     const hasDestination = !!finalDestinationName.trim();
     setShowDestinationPicker(!hasDestination);
     destinationPickerInitializedRef.current = true;
-  }, [finalDestinationName]);
+  }, [draftRestored, finalDestinationName]);
 
   const handleStart = useCallback(() => {
     if (!canStart || loading) return;

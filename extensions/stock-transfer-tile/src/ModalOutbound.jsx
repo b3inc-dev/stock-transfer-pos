@@ -3,13 +3,13 @@ import {
   registerVariantCacheForgetter,
   removeInventoryItemsFromCacheMap,
 } from "../../common/variantCacheFreshness.js";
-import { OUTBOUND_READY_MUTATION, OUTBOUND_SHIPMENT_MUTATION, OUTBOUND_MARK_MUTATION, OUTBOUND_TRACKING_MUTATION } from "../../common/outboundTransferMutations.js";
+import { OUTBOUND_READY_IDEMPOTENT_MUTATION, OUTBOUND_SHIPMENT_IDEMPOTENT_MUTATION, OUTBOUND_MARK_MUTATION, OUTBOUND_TRACKING_MUTATION } from "../../common/outboundTransferMutations.js";
 // ModalOutbound.jsx（出庫のみ）
 // POS DOM ポリフィルの兄弟リンク不具合を render より前に補修（common/remoteDomSiblingFix.js）
 import "../../common/remoteDomSiblingFix.js";
 import { render, Component } from "preact";
 import { PlanGate } from "../../common/PlanGate.jsx";
-import { memo } from "preact/compat";
+import { memo } from "../../common/preactMemo.js";
 import { useEffect, useMemo, useRef, useState, useCallback } from "preact/hooks";
 import {
   SETTINGS_NS,
@@ -51,6 +51,19 @@ import {
   useDebounce,
 } from "./modalUiParts.jsx";
 import { logInventoryChangeToApi } from "../../common/logInventoryChange.js";
+import {
+  buildShipmentReceiveOperation,
+  newAdhocOperationId,
+  OUTBOUND_REJECT_ALL_KIND,
+  receiveShipmentIdempotent,
+} from "../../common/shipmentReceive.js";
+import { buildActivateKeyForPos } from "../../common/activateIdempotency.js";
+import {
+  OUTBOUND_STAGE,
+  sendOutboundIdempotent,
+  shouldFallbackToDraftForReady,
+  sortOutboundLinesForChunking,
+} from "./outboundIdempotency.js";
 import { buildStableAppEventId } from "../../common/buildStableAppEventId.js";
 import {
   adjustInventoryAtLocationWithFallback,
@@ -61,6 +74,9 @@ import { ListPageControls } from "../../common/ListPageControls.jsx";
 import {
   clearOutboundCreateCheckpoint,
   runChunkedOutboundCreateWithCheckpoint,
+  isOutboundEditStaleWarning,
+  markShipmentInTransitUnlessAlready,
+  runOutboundEditWithCheckpoint,
 } from "./outboundCreateCheckpoint.js";
 
 const SHOPIFY = globalThis?.shopify;
@@ -190,7 +206,10 @@ async function pushScanToQueue_(value) {
   }
 }
 
-async function inventoryTransferCreateDraftSafe({ originLocationId, destinationLocationId, lineItems, note }) {
+/**
+ * 下書きの Transfer を作る（C）。@idempotent のキーは呼び出し側（チェックポイント）から渡す（idem: { key, tag }）。
+ */
+async function inventoryTransferCreateDraftSafe({ originLocationId, destinationLocationId, lineItems, note, idem }) {
   const originId = String(originLocationId || "").trim();
   const destId = String(destinationLocationId || "").trim();
   const items = Array.isArray(lineItems) ? lineItems : [];
@@ -199,49 +218,56 @@ async function inventoryTransferCreateDraftSafe({ originLocationId, destinationL
   if (!destId) throw new Error("destinationLocationId が空です");
   if (items.length === 0) throw new Error("lineItems が空です");
 
-  const data = await adminGraphql(
-    `#graphql
-    mutation InventoryTransferCreate($input: InventoryTransferCreateInput!) {
-      inventoryTransferCreate(input: $input) {
+  const payload = await sendOutboundIdempotent({
+    adminGraphql,
+    query: `#graphql
+    mutation InventoryTransferCreate($input: InventoryTransferCreateInput!, $idempotencyKey: String!) {
+      inventoryTransferCreate(input: $input) @idempotent(key: $idempotencyKey) {
         inventoryTransfer { id status name }
         userErrors { field message }
       }
     }`,
-    {
+    variables: {
       input: {
         originLocationId: originId,
         destinationLocationId: destId,
         lineItems: items,
         note: note ? String(note) : undefined,
       },
-    }
-  );
-
-  const payload = data?.inventoryTransferCreate;
-  assertNoUserErrors(payload, "inventoryTransferCreate");
+    },
+    idempotencyKey: idem?.key,
+    rejectTag: idem?.tag,
+    payloadField: "inventoryTransferCreate",
+    assertNoUserErrors,
+  });
   return payload?.inventoryTransfer;
 }
 
-async function inventoryTransferSetItemsSafe({ id, lineItems }) {
+/**
+ * 今ある Transfer の明細をこの形にする（E）。@idempotent のキーは編集のチェックポイント（runOutboundEditWithCheckpoint）から渡す。
+ */
+async function inventoryTransferSetItemsSafe({ id, lineItems, idem }) {
   const transferId = String(id || "").trim();
   const items = Array.isArray(lineItems) ? lineItems : [];
 
   if (!transferId) throw new Error("Transfer ID が空です");
   if (items.length === 0) throw new Error("lineItems が空です");
 
-  const data = await adminGraphql(
-    `#graphql
-    mutation InventoryTransferSetItems($input: InventoryTransferSetItemsInput!) {
-      inventoryTransferSetItems(input: $input) {
+  const payload = await sendOutboundIdempotent({
+    adminGraphql,
+    query: `#graphql
+    mutation InventoryTransferSetItems($input: InventoryTransferSetItemsInput!, $idempotencyKey: String!) {
+      inventoryTransferSetItems(input: $input) @idempotent(key: $idempotencyKey) {
         inventoryTransfer { id status }
         userErrors { field message }
       }
     }`,
-    { input: { id: transferId, lineItems: items } }
-  );
-
-  const payload = data?.inventoryTransferSetItems;
-  assertNoUserErrors(payload, "inventoryTransferSetItems");
+    variables: { input: { id: transferId, lineItems: items } },
+    idempotencyKey: idem?.key,
+    rejectTag: idem?.tag,
+    payloadField: "inventoryTransferSetItems",
+    assertNoUserErrors,
+  });
   return payload?.inventoryTransfer;
 }
 
@@ -249,8 +275,10 @@ async function inventoryTransferSetItemsSafe({ id, lineItems }) {
 const SHOPIFY_ADMIN_LINE_ITEMS_ARRAY_MAX = 250;
 
 function chunkLineItemsWithMeta(lineItems, lineItemsMeta) {
-  const li = Array.isArray(lineItems) ? lineItems : [];
-  const meta = Array.isArray(lineItemsMeta) ? lineItemsMeta : [];
+  // 250 件を超えるときは inventoryItemId の順に並べてから分ける（チャンクの中身と @idempotent のキーを、読んだ順によらず同じにする）
+  const sorted = sortOutboundLinesForChunking(lineItems, lineItemsMeta, SHOPIFY_ADMIN_LINE_ITEMS_ARRAY_MAX);
+  const li = sorted.lineItems;
+  const meta = sorted.lineItemsMeta;
   const max = SHOPIFY_ADMIN_LINE_ITEMS_ARRAY_MAX;
   const out = [];
   for (let i = 0; i < li.length; i += max) {
@@ -4787,10 +4815,17 @@ function OutboundHistoryDetail({
         return;
       }
 
-      // 全拒否受領を実行
+      // 全拒否受領を実行。@idempotent の操作は配送 + 読んだときの受け取り済み・拒否済みの数（docs/IDEMPOTENT_MIGRATION.md 4.4 の H）。
+      // 応答なしのあと読み直さずに押し直すと同じキー → Shopify は 2 回目を動かさない
       await receiveShipmentWithFallbackV2({
         shipmentId: selectedShipmentId,
         items: rejectItems,
+        op: buildShipmentReceiveOperation({
+          kind: OUTBOUND_REJECT_ALL_KIND,
+          shipmentId: selectedShipmentId,
+          readLines: shipment.lineItems,
+        }),
+        stage: "reject",
       });
 
       // 在庫を出庫元ロケーションに戻す
@@ -5866,6 +5901,17 @@ function OutboundList({
     } catch (e) {}
   };
 
+  // 出庫を作れたあとの下書きの片付け（12/23 T さん）。出庫リストと条件の下書きを消し終えてから画面を空にする。
+  // 押し直しの守り（出庫のチェックポイント・attemptId）は別のキーなので、ここでは消さない。
+  const clearOutboundDraftsAfterSuccess_ = async () => {
+    outboundDraftLoadedRef.current = true; // 空にしたあと、消す前の下書きを読み戻さない
+    await Promise.all([
+      clearOutboundDraft(),
+      SHOPIFY?.storage?.delete ? SHOPIFY.storage.delete(OUTBOUND_CONDITIONS_DRAFT_KEY).catch(() => {}) : null,
+      SHOPIFY?.storage?.set ? SHOPIFY.storage.set(OUTBOUND_CONDITIONS_DRAFT_KEY, {}).catch(() => {}) : null,
+    ]);
+  };
+
   // 手動「下書き保存」（確定モーダル用）
   const saveOutboundDraftNow_ = async () => {
     try {
@@ -6668,12 +6714,18 @@ function OutboundList({
               arrivesAt: String(outbound.arrivesAtIso || "").trim() || null,
             }
           : null;
-        const shipments = await createInventoryShipmentInTransitChunked({
-          movementId: addingIdForConfirm,
-          lineItems,
-          trackingInput,
-          lineItemsMeta,
-        });
+        // @idempotent: 配送の追加の押し直し（時間切れのあと）は同じキー → 配送が 2 つにならない（4.2・編集のチェックポイント）
+        const shipments = await runOutboundEditWithCheckpoint(
+          { action: "add_shipment_in_transit", transferId: addingIdForConfirm, lineItems, createsShipment: true },
+          ({ keyFor, tagFor }) =>
+            createInventoryShipmentInTransitChunked({
+              movementId: addingIdForConfirm,
+              lineItems,
+              trackingInput,
+              lineItemsMeta,
+              idemFor: (i, n) => ({ key: keyFor(OUTBOUND_STAGE.SHIPMENT, i, n), tag: tagFor(OUTBOUND_STAGE.SHIPMENT, i, n) }),
+            })
+        );
         const shipment = shipments[shipments.length - 1] ?? null;
         if (shipments.length > 1) {
           toast(`配送を${shipments.length}件のシップメントに分割して追加しました（出庫確定）`);
@@ -6748,21 +6800,39 @@ function OutboundList({
                 : "明細更新と出庫確定を完了しました（IN_TRANSIT）"
           );
         } else {
-          transfer = await inventoryTransferSetItemsSafe({
-            id: editingTransferId,
-            lineItems,
-          });
-
-          if (selectedShipmentIdForConfirm && !isVirtualShipment) {
-            shipment = await inventoryShipmentMarkInTransit(selectedShipmentIdForConfirm);
-          } else {
-            shipment = await createInventoryShipmentInTransit({
-              movementId: editingTransferId,
+          // @idempotent: 明細の書き換えと配送の作成を 1 つの編集の操作にする（4.2・編集のチェックポイント）
+          const useSelectedShipment = !!(selectedShipmentIdForConfirm && !isVirtualShipment);
+          ({ transfer, shipment } = await runOutboundEditWithCheckpoint(
+            {
+              action: "edit_in_transit",
+              transferId: editingTransferId,
               lineItems,
-              trackingInput,
-              lineItemsMeta,
-            });
-          }
+              extra: useSelectedShipment ? `ship=${selectedShipmentIdForConfirm}` : "ship=new",
+              createsShipment: !useSelectedShipment,
+            },
+            async ({ keyFor, tagFor }) => {
+              const t = await inventoryTransferSetItemsSafe({
+                id: editingTransferId,
+                lineItems,
+                idem: { key: keyFor(OUTBOUND_STAGE.SET_ITEMS), tag: tagFor(OUTBOUND_STAGE.SET_ITEMS) },
+              });
+              const sh = useSelectedShipment
+                ? // 前の押し直しでもう発送済みなら送らない（#114 の見直し P3-4）
+                  await markShipmentInTransitUnlessAlready({
+                    adminGraphql,
+                    shipmentId: selectedShipmentIdForConfirm,
+                    markInTransit: inventoryShipmentMarkInTransit,
+                  })
+                : await createInventoryShipmentInTransit({
+                    movementId: editingTransferId,
+                    lineItems,
+                    trackingInput,
+                    lineItemsMeta,
+                    idem: { key: keyFor(OUTBOUND_STAGE.SHIPMENT), tag: tagFor(OUTBOUND_STAGE.SHIPMENT) },
+                  });
+              return { transfer: t, shipment: sh };
+            }
+          ));
 
           toast("明細更新と出庫確定を完了しました（IN_TRANSIT）");
         }
@@ -7031,6 +7101,8 @@ function OutboundList({
             : "出庫を作成しました（進行中）"
       );
 
+      // 下書きを先に消し終えてから UI を空にする（12/23: 確定のあとに下書きが読み戻された）
+      await clearOutboundDraftsAfterSuccess_();
       // UIを先に更新してから、残りはバックグラウンドで実行
       try { setLines([]); } catch (_) {}
       try { setCandidateQtyMap?.({}); } catch (_) {}
@@ -7055,8 +7127,12 @@ function OutboundList({
         };
       }).filter((d) => d.inventoryItemId && d.delta !== 0);
 
+      // 履歴の記録は待たずに画面を移す（12/26 T さん: 空の商品リストに残り「戻る」も押せなかった）。
+      // 記録は 7〜12 秒かかることがあり（12/25 の Render）、送り直しもある。待つ間は submitting で「戻る」が押せない。
+      // 出庫はもう Shopify にできているので、記録の失敗で「確定に失敗」にしない（押し直しで二重の出庫になるため）。
+      // appEventId は安定なので、送り直しても履歴は 1 行（AGENTS.md「API 成功後のログ失敗」）。
       if (outboundDeltas.length > 0) {
-        await logInventoryChangeToApi({
+        logInventoryChangeToApi({
           activity: "outbound_transfer",
           locationId: originLocationGid,
           locationName: originLocationName,
@@ -7064,21 +7140,25 @@ function OutboundList({
           sourceId: transferIdForUri,
           lineItems: workingLines,
           appEventId: buildStableAppEventId("outbound_create", transferIdForUri, originLocationGid),
+        }).catch((logErr) => {
+          toast(`出庫はできました。履歴の記録に失敗しました: ${toUserMessage(logErr)}`);
         });
       }
-      Promise.all([
-        clearOutboundDraft?.().catch(() => {}),
-        SHOPIFY?.storage?.delete ? SHOPIFY.storage.delete(OUTBOUND_CONDITIONS_DRAFT_KEY).catch(() => {}) : Promise.resolve(),
-        SHOPIFY?.storage?.set ? SHOPIFY.storage.set(OUTBOUND_CONDITIONS_DRAFT_KEY, {}).catch(() => {}) : Promise.resolve(),
-      ]).catch(() => {});
-
       // コンディション画面への遷移は呼び出し側（確定ボタン）でモーダルを閉じたあとに実行
       return { transfer, shipment };
     } catch (e) {
       const msg = String(e?.message || e || "unknown error");
-      toast(`確定に失敗: ${msg}`);
+      // 配送の追加の前回の結果が分からないときの注意（一度だけ。次の確定で新しく送る）
+      const staleWarn = isOutboundEditStaleWarning(e);
+      toast(staleWarn ? msg : `確定に失敗: ${msg}`);
       try {
-        await dialog?.alert?.({ type: "error", title: "確定に失敗", content: msg, actionText: "OK" });
+        // eslint-disable-next-line react/prop-types -- props の dialog は親の useUnifiedDialog() の戻り（alert はその関数）
+        await dialog?.alert?.({
+          type: staleWarn ? "default" : "error",
+          title: staleWarn ? "前回の配送の追加を確かめてください" : "確定に失敗",
+          content: msg,
+          actionText: "OK",
+        });
       } catch (_) {}
       return null;
     } finally {
@@ -7293,11 +7373,16 @@ function OutboundList({
       // ③配送追加モード：「配送準備完了にする」＝既存 Transfer に DRAFT シップメントを追加（新規 Transfer は作らない）
       const addingId = String(outbound?.addingShipmentToTransferId || "").trim();
       if (addingId) {
-        const shipmentsRts = await createInventoryShipmentDraftChunked({
-          movementId: addingId,
-          lineItems,
-          lineItemsMeta,
-        });
+        const shipmentsRts = await runOutboundEditWithCheckpoint(
+          { action: "add_shipment_ready", transferId: addingId, lineItems, createsShipment: true },
+          ({ keyFor, tagFor }) =>
+            createInventoryShipmentDraftChunked({
+              movementId: addingId,
+              lineItems,
+              lineItemsMeta,
+              idemFor: (i, n) => ({ key: keyFor(OUTBOUND_STAGE.SHIPMENT, i, n), tag: tagFor(OUTBOUND_STAGE.SHIPMENT, i, n) }),
+            })
+        );
         const shipment = shipmentsRts[shipmentsRts.length - 1] ?? null;
         if (shipmentsRts.length > 1) {
           toast(`配送を${shipmentsRts.length}件のシップメント（下書き）に分割して追加しました`);
@@ -7359,10 +7444,15 @@ function OutboundList({
                 : "配送準備完了で作成しました（元の下書きはキャンセル済み）"
           );
         } else {
-          transfer = await inventoryTransferSetItemsSafe({
-            id: editingTransferId,
-            lineItems,
-          });
+          transfer = await runOutboundEditWithCheckpoint(
+            { action: "edit_ready", transferId: editingTransferId, lineItems },
+            ({ keyFor, tagFor }) =>
+              inventoryTransferSetItemsSafe({
+                id: editingTransferId,
+                lineItems,
+                idem: { key: keyFor(OUTBOUND_STAGE.SET_ITEMS), tag: tagFor(OUTBOUND_STAGE.SET_ITEMS) },
+              })
+          );
 
           const currentTransfer = await fetchTransfer(editingTransferId);
           const currentStatus = String(currentTransfer?.status || "").toUpperCase();
@@ -7428,10 +7518,15 @@ function OutboundList({
                 : "配送準備完了にしました"
           );
         } else {
-          transfer = await inventoryTransferSetItemsSafe({
-            id: currentDraftTransferId,
-            lineItems,
-          });
+          transfer = await runOutboundEditWithCheckpoint(
+            { action: "draft_ready", transferId: currentDraftTransferId, lineItems },
+            ({ keyFor, tagFor }) =>
+              inventoryTransferSetItemsSafe({
+                id: currentDraftTransferId,
+                lineItems,
+                idem: { key: keyFor(OUTBOUND_STAGE.SET_ITEMS), tag: tagFor(OUTBOUND_STAGE.SET_ITEMS) },
+              })
+          );
 
           const currentTransfer = await fetchTransfer(currentDraftTransferId);
           const currentStatus = String(currentTransfer?.status || "").toUpperCase();
@@ -7493,8 +7588,8 @@ function OutboundList({
             : "配送準備完了で作成しました"
       );
 
-      // 後処理
-      try { await clearOutboundDraft?.(); } catch (_) {}
+      // 後処理（下書きを先に消し終えてから UI を空にする）
+      await clearOutboundDraftsAfterSuccess_();
       try { setLines([]); } catch (_) {}
       try { setCandidateQtyMap?.({}); } catch (_) {}
 
@@ -7511,9 +7606,17 @@ function OutboundList({
       return { transfer, shipment: null };
     } catch (e) {
       const msg = String(e?.message || e || "unknown error");
-      toast(`配送準備完了に失敗: ${msg}`);
+      // 配送の追加の前回の結果が分からないときの注意（一度だけ。次の確定で新しく送る）
+      const staleWarn = isOutboundEditStaleWarning(e);
+      toast(staleWarn ? msg : `配送準備完了に失敗: ${msg}`);
       try {
-        await dialog?.alert?.({ type: "error", title: "配送準備完了に失敗", content: msg, actionText: "OK" });
+        // eslint-disable-next-line react/prop-types -- props の dialog は親の useUnifiedDialog() の戻り（alert はその関数）
+        await dialog?.alert?.({
+          type: staleWarn ? "default" : "error",
+          title: staleWarn ? "前回の配送の追加を確かめてください" : "配送準備完了に失敗",
+          content: msg,
+          actionText: "OK",
+        });
       } catch (_) {}
       return null;
     } finally {
@@ -8355,11 +8458,19 @@ function OutboundList({
                     barcode: String(l?.barcode || "").trim(),
                     label: String(l?.label || "").trim(),
                   }));
-                  const draftsAdded = await createInventoryShipmentDraftChunked({
-                    movementId: addingShipmentToTransferId,
-                    lineItems,
-                    lineItemsMeta,
-                  });
+                  const draftsAdded = await runOutboundEditWithCheckpoint(
+                    { action: "add_shipment_draft", transferId: addingShipmentToTransferId, lineItems, createsShipment: true },
+                    ({ keyFor, tagFor }) =>
+                      createInventoryShipmentDraftChunked({
+                        movementId: addingShipmentToTransferId,
+                        lineItems,
+                        lineItemsMeta,
+                        idemFor: (i, n) => ({
+                          key: keyFor(OUTBOUND_STAGE.SHIPMENT, i, n),
+                          tag: tagFor(OUTBOUND_STAGE.SHIPMENT, i, n),
+                        }),
+                      })
+                  );
                   if (draftsAdded.length > 1) {
                     toast(`配送を${draftsAdded.length}件のシップメント（下書き）に分割して追加しました`);
                   } else {
@@ -8412,7 +8523,15 @@ function OutboundList({
                     onBack?.();
                     return;
                   }
-                  await inventoryTransferSetItemsSafe({ id: editingTransferId, lineItems });
+                  await runOutboundEditWithCheckpoint(
+                    { action: "edit_draft_save", transferId: editingTransferId, lineItems },
+                    ({ keyFor, tagFor }) =>
+                      inventoryTransferSetItemsSafe({
+                        id: editingTransferId,
+                        lineItems,
+                        idem: { key: keyFor(OUTBOUND_STAGE.SET_ITEMS), tag: tagFor(OUTBOUND_STAGE.SET_ITEMS) },
+                      })
+                  );
                   toast("明細を更新しました");
                   try { await clearOutboundDraft?.(); } catch (_) {}
                   setStateSlice(setAppState, "outbound", (prev) => ({
@@ -8456,7 +8575,15 @@ function OutboundList({
                     );
                     return;
                   }
-                  await inventoryTransferSetItemsSafe({ id: draftTransferId, lineItems });
+                  await runOutboundEditWithCheckpoint(
+                    { action: "draft_save", transferId: draftTransferId, lineItems },
+                    ({ keyFor, tagFor }) =>
+                      inventoryTransferSetItemsSafe({
+                        id: draftTransferId,
+                        lineItems,
+                        idem: { key: keyFor(OUTBOUND_STAGE.SET_ITEMS), tag: tagFor(OUTBOUND_STAGE.SET_ITEMS) },
+                      })
+                  );
                   toast("下書きを更新しました（同ID）");
                   return;
                 }
@@ -8490,6 +8617,12 @@ function OutboundList({
                 );
               } catch (e) {
                 toast(toUserMessage(e));
+                if (isOutboundEditStaleWarning(e)) {
+                  try {
+                    // eslint-disable-next-line react/prop-types -- props の dialog は親の useUnifiedDialog() の戻り（alert はその関数）
+                    await dialog?.alert?.({ type: "default", title: "前回の配送の追加を確かめてください", content: toUserMessage(e), actionText: "OK" });
+                  } catch (_) { /* 注意の窓が出せなくても続ける */ }
+                }
               }
             }}
           >
@@ -9334,6 +9467,10 @@ async function ensureInventoryActivatedAtLocation({
     }
   }
 
+  // @idempotent: この呼び出しの ID（親の操作が無い呼び出しなので呼ぶたびに新しい。docs/IDEMPOTENT_MIGRATION.md 4.3 の F。
+  // 入庫と同じ。2 回目の呼び出しは在庫レベルがあれば上の確認で飛ばすので、初めの数が二重に入ることはない）
+  const activateOperationId = newAdhocOperationId();
+
   // 処理が必要なアイテムのみを処理
   for (const item of itemsToProcess) {
     const inventoryItemId = item.inventoryItemId;
@@ -9418,7 +9555,17 @@ async function ensureInventoryActivatedAtLocation({
       }
 
       // 3) inventoryActivate を実行
-      const variables = { inventoryItemId, locationId };
+      const variables = {
+        inventoryItemId,
+        locationId,
+        idempotencyKey: buildActivateKeyForPos({
+          operationId: activateOperationId,
+          locationId,
+          inventoryItemId,
+          available: initialQty,
+          onHand: initialQty,
+        }),
+      };
 
       // Shopify公式：inventoryActivate は available/onHand を渡せる。
       //    渡さないと 0 扱いになりやすいので、初期数量を入れる場合は両方そろえる。
@@ -9434,13 +9581,14 @@ async function ensureInventoryActivatedAtLocation({
             $locationId: ID!
             $available: Int
             $onHand: Int
+            $idempotencyKey: String!
           ) {
             inventoryActivate(
               inventoryItemId: $inventoryItemId
               locationId: $locationId
               available: $available
               onHand: $onHand
-            ) {
+            ) @idempotent(key: $idempotencyKey) {
               inventoryLevel { id }
               userErrors { field message }
             }
@@ -9607,33 +9755,47 @@ async function fetchInventoryTransferDetailForHistory({ id, signal }) {
 /* =========================
 /* Transfer/Shipment */
 
-async function inventoryTransferCreateAsReadyToShip({ originLocationId, destinationLocationId, lineItems, lineItemsMeta, note }) {
-  const mutation = OUTBOUND_READY_MUTATION;
-
+/** A: READY で作る。idem: { key, tag }（チェックポイントの keyFor(transfer_ready)） */
+async function inventoryTransferCreateAsReadyToShip({ originLocationId, destinationLocationId, lineItems, lineItemsMeta, note, idem }) {
   const input = { originLocationId, destinationLocationId, lineItems };
   const noteTrim = note != null && String(note).trim();
   if (noteTrim) input.note = noteTrim;
 
-  const data = await adminGraphql(mutation, { input });
-
-  assertNoUserErrors(data?.inventoryTransferCreateAsReadyToShip, "inventoryTransferCreateAsReadyToShip", lineItemsMeta);
-  return data.inventoryTransferCreateAsReadyToShip.inventoryTransfer;
+  const payload = await sendOutboundIdempotent({
+    adminGraphql,
+    query: OUTBOUND_READY_IDEMPOTENT_MUTATION, // サーバーの出庫依頼と同じ文（extensions/common/outboundTransferMutations.js）
+    variables: { input },
+    idempotencyKey: idem?.key,
+    rejectTag: idem?.tag,
+    payloadField: "inventoryTransferCreateAsReadyToShip",
+    lineItemsMeta,
+    assertNoUserErrors,
+  });
+  return payload.inventoryTransfer;
 }
 
-async function inventoryTransferCreateDraft({ originLocationId, destinationLocationId, lineItems, lineItemsMeta, note }) {
-  const mutation = `#graphql
-    mutation CreateTransfer($input: InventoryTransferCreateInput!) {
-      inventoryTransferCreate(input: $input) {
+/** B: READY の代わりに下書きで作る（段は transfer_draft_for_ready。A と違う mutation なので同じキーにしない） */
+async function inventoryTransferCreateDraft({ originLocationId, destinationLocationId, lineItems, lineItemsMeta, note, idem }) {
+  const input = { originLocationId, destinationLocationId, lineItems };
+  const noteTrim = note != null && String(note).trim();
+  if (noteTrim) input.note = noteTrim;
+  const payload = await sendOutboundIdempotent({
+    adminGraphql,
+    query: `#graphql
+    mutation CreateTransfer($input: InventoryTransferCreateInput!, $idempotencyKey: String!) {
+      inventoryTransferCreate(input: $input) @idempotent(key: $idempotencyKey) {
         inventoryTransfer { id status }
         userErrors { field message }
       }
-    }`;
-  const input = { originLocationId, destinationLocationId, lineItems };
-  const noteTrim = note != null && String(note).trim();
-  if (noteTrim) input.note = noteTrim;
-  const data = await adminGraphql(mutation, { input });
-  assertNoUserErrors(data?.inventoryTransferCreate, "inventoryTransferCreate", lineItemsMeta);
-  return data.inventoryTransferCreate.inventoryTransfer;
+    }`,
+    variables: { input },
+    idempotencyKey: idem?.key,
+    rejectTag: idem?.tag,
+    payloadField: "inventoryTransferCreate",
+    lineItemsMeta,
+    assertNoUserErrors,
+  });
+  return payload.inventoryTransfer;
 }
 
 async function inventoryTransferMarkAsReadyToShip(transferId) {
@@ -9649,17 +9811,40 @@ async function inventoryTransferMarkAsReadyToShip(transferId) {
   return data.inventoryTransferMarkAsReadyToShip.inventoryTransfer;
 }
 
-async function createTransferReadyToShipWithFallback({ originLocationId, destinationLocationId, lineItems, lineItemsMeta, note }) {
+/**
+ * A → B。idempotency はチェックポイント（runChunkedOutboundCreateWithCheckpoint）が渡すもの（keyFor(段)）。
+ * @idempotent の返事（処理中・中身の違い）のときは B に進まない（前の A が通っていたら二重になる）。
+ */
+async function createTransferReadyToShipWithFallback({ originLocationId, destinationLocationId, lineItems, lineItemsMeta, note, idempotency }) {
+  const idemFor = (stage) => ({ key: idempotency?.keyFor?.(stage), tag: "transfer" });
   try {
-    return await inventoryTransferCreateAsReadyToShip({ originLocationId, destinationLocationId, lineItems, lineItemsMeta, note });
+    return await inventoryTransferCreateAsReadyToShip({
+      originLocationId,
+      destinationLocationId,
+      lineItems,
+      lineItemsMeta,
+      note,
+      idem: idemFor(OUTBOUND_STAGE.TRANSFER_READY),
+    });
   } catch (e) {
-    const msg = String(e?.message ?? e);
-    if (msg.includes("inventoryTransferCreateAsReadyToShip") || msg.includes("Field") || msg.includes("undefined")) {
-      const draft = await inventoryTransferCreateDraft({ originLocationId, destinationLocationId, lineItems, lineItemsMeta, note });
+    if (shouldFallbackToDraftForReady(e)) {
+      const draft = await inventoryTransferCreateDraft({
+        originLocationId,
+        destinationLocationId,
+        lineItems,
+        lineItemsMeta,
+        note,
+        idem: idemFor(OUTBOUND_STAGE.TRANSFER_DRAFT_FOR_READY),
+      });
       return await inventoryTransferMarkAsReadyToShip(draft.id);
     }
     throw e;
   }
+}
+
+/** チェックポイントの Shipment のキー（D）。作成のときも、時間切れのあとの補完のときも同じキー */
+function checkpointShipmentIdem(idempotency) {
+  return { key: idempotency?.keyFor?.(OUTBOUND_STAGE.SHIPMENT), tag: "shipment" };
 }
 
 /**
@@ -9692,29 +9877,32 @@ async function outboundMultipleTransfersWithInTransitShipments({
     splitLabel,
     adminGraphql,
     toastFn: toast,
-    createChunk: async ({ chunk, note }) => {
+    createChunk: async ({ chunk, note, idempotency }) => {
       const t = await createTransferReadyToShipWithFallback({
         originLocationId,
         destinationLocationId,
         lineItems: chunk.lineItems,
         lineItemsMeta: chunk.lineItemsMeta,
         note,
+        idempotency,
       });
       const sh = await createInventoryShipmentInTransit({
         movementId: t.id,
         lineItems: chunk.lineItems,
         trackingInput,
         lineItemsMeta: chunk.lineItemsMeta,
+        idem: checkpointShipmentIdem(idempotency),
       });
       return { transfer: t, shipment: sh };
     },
-    afterRecoveredChunk: async ({ transfer, shipment, chunk }) => {
+    afterRecoveredChunk: async ({ transfer, shipment, chunk, idempotency }) => {
       if (shipment?.id) return { transfer, shipment };
       const sh = await createInventoryShipmentInTransit({
         movementId: transfer.id,
         lineItems: chunk.lineItems,
         trackingInput,
         lineItemsMeta: chunk.lineItemsMeta,
+        idem: checkpointShipmentIdem(idempotency),
       });
       return { transfer, shipment: sh };
     },
@@ -9751,13 +9939,14 @@ async function outboundMultipleTransfersReadyToShip({
     splitLabel,
     adminGraphql,
     toastFn: toast,
-    createChunk: async ({ chunk, note }) => {
+    createChunk: async ({ chunk, note, idempotency }) => {
       const t = await createTransferReadyToShipWithFallback({
         originLocationId,
         destinationLocationId,
         lineItems: chunk.lineItems,
         lineItemsMeta: chunk.lineItemsMeta,
         note,
+        idempotency,
       });
       return { transfer: t, shipment: null };
     },
@@ -9805,13 +9994,14 @@ async function outboundOneTransferWithChunkedShipments({
       splitLabel: label,
       adminGraphql,
       toastFn: toast,
-      createChunk: async ({ chunk, note, chunkIndex1Based, chunkTotal }) => {
+      createChunk: async ({ chunk, note, chunkIndex1Based, chunkTotal, idempotency }) => {
         const noteDraft = note || `POS draft saved 分割${chunkIndex1Based}/${chunkTotal} ${ts}`;
         const t = await inventoryTransferCreateDraftSafe({
           originLocationId,
           destinationLocationId,
           lineItems: chunk.lineItems,
           note: noteDraft,
+          idem: { key: idempotency?.keyFor?.(OUTBOUND_STAGE.TRANSFER_DRAFT), tag: "transfer" },
         });
         return { transfer: t, shipment: null };
       },
@@ -9872,7 +10062,7 @@ async function outboundOneTransferWithChunkedShipments({
     splitLabel: label,
     adminGraphql,
     toastFn: toast,
-    createChunk: async ({ chunk, note }) => {
+    createChunk: async ({ chunk, note, idempotency }) => {
       let transfer;
       if (mode === "draft_transfer") {
         const ts = new Date().toISOString();
@@ -9882,6 +10072,7 @@ async function outboundOneTransferWithChunkedShipments({
           destinationLocationId,
           lineItems: chunk.lineItems,
           note: draftNote,
+          idem: { key: idempotency?.keyFor?.(OUTBOUND_STAGE.TRANSFER_DRAFT), tag: "transfer" },
         });
         return { transfer, shipment: null };
       }
@@ -9891,6 +10082,7 @@ async function outboundOneTransferWithChunkedShipments({
         lineItems: chunk.lineItems,
         lineItemsMeta: chunk.lineItemsMeta,
         note,
+        idempotency,
       });
       if (mode === "in_transit") {
         const sh = await createInventoryShipmentInTransit({
@@ -9898,6 +10090,7 @@ async function outboundOneTransferWithChunkedShipments({
           lineItems: chunk.lineItems,
           trackingInput,
           lineItemsMeta: chunk.lineItemsMeta,
+          idem: checkpointShipmentIdem(idempotency),
         });
         return { transfer, shipment: sh };
       }
@@ -9905,13 +10098,14 @@ async function outboundOneTransferWithChunkedShipments({
     },
     afterRecoveredChunk:
       mode === "in_transit"
-        ? async ({ transfer, shipment, chunk }) => {
+        ? async ({ transfer, shipment, chunk, idempotency }) => {
             if (shipment?.id) return { transfer, shipment };
             const sh = await createInventoryShipmentInTransit({
               movementId: transfer.id,
               lineItems: chunk.lineItems,
               trackingInput,
               lineItemsMeta: chunk.lineItemsMeta,
+              idem: checkpointShipmentIdem(idempotency),
             });
             return { transfer, shipment: sh };
           }
@@ -9930,16 +10124,18 @@ async function outboundOneTransferWithChunkedShipments({
  * 進行中（IN_TRANSIT）: 下書きShipment作成 → 追跡情報 → MarkInTransit。
  * createInTransit 一発より複数Shipment時に状態が揃いやすい。
  */
-async function createInventoryShipmentInTransit({ movementId, lineItems, trackingInput, lineItemsMeta }) {
+async function createInventoryShipmentInTransit({ movementId, lineItems, trackingInput, lineItemsMeta, idem }) {
   return createInventoryShipmentDraftThenMarkInTransit({
     movementId,
     lineItems,
     trackingInput,
     lineItemsMeta,
+    idem,
   });
 }
 
-async function createInventoryShipmentInTransitChunked({ movementId, lineItems, trackingInput, lineItemsMeta }) {
+/** idemFor(i, n) → { key, tag }（編集のチェックポイントの keyFor("shipment", i, n)・tagFor(…)） */
+async function createInventoryShipmentInTransitChunked({ movementId, lineItems, trackingInput, lineItemsMeta, idemFor }) {
   const chunks = chunkLineItemsWithMeta(lineItems, lineItemsMeta);
   const shipments = [];
   for (let i = 0; i < chunks.length; i++) {
@@ -9948,6 +10144,7 @@ async function createInventoryShipmentInTransitChunked({ movementId, lineItems, 
       lineItems: chunks[i].lineItems,
       trackingInput,
       lineItemsMeta: chunks[i].lineItemsMeta,
+      idem: idemFor?.(i, chunks.length),
     });
     shipments.push(sh);
   }
@@ -9961,14 +10158,19 @@ async function inventoryShipmentMarkInTransit(shipmentId) {
   return data?.inventoryShipmentMarkInTransit?.inventoryShipment ?? null;
 }
 
-/** 既存 Transfer に DRAFT シップメントを追加（movementId = Transfer ID） */
-async function createInventoryShipmentDraft({ movementId, lineItems, lineItemsMeta }) {
-  const mutation = OUTBOUND_SHIPMENT_MUTATION;
-  const data = await adminGraphql(mutation, {
-    input: { movementId, lineItems },
+/** 既存 Transfer に DRAFT シップメントを追加（movementId = Transfer ID）。D。idem: { key, tag } */
+async function createInventoryShipmentDraft({ movementId, lineItems, lineItemsMeta, idem }) {
+  const payload = await sendOutboundIdempotent({
+    adminGraphql,
+    query: OUTBOUND_SHIPMENT_IDEMPOTENT_MUTATION, // サーバーの出庫依頼と同じ文
+    variables: { input: { movementId, lineItems } },
+    idempotencyKey: idem?.key,
+    rejectTag: idem?.tag,
+    payloadField: "inventoryShipmentCreate",
+    lineItemsMeta,
+    assertNoUserErrors,
   });
-  assertNoUserErrors(data?.inventoryShipmentCreate, "inventoryShipmentCreate", lineItemsMeta);
-  return data.inventoryShipmentCreate.inventoryShipment;
+  return payload.inventoryShipment;
 }
 
 function normalizeInventoryShipmentTrackingClean(trackingInput) {
@@ -9993,17 +10195,22 @@ async function inventoryShipmentSetTrackingSafe(shipmentId, trackingInput) {
   return data?.inventoryShipmentSetTracking?.inventoryShipment ?? null;
 }
 
-async function createInventoryShipmentDraftThenMarkInTransit({ movementId, lineItems, trackingInput, lineItemsMeta }) {
-  const draft = await createInventoryShipmentDraft({ movementId, lineItems, lineItemsMeta });
+async function createInventoryShipmentDraftThenMarkInTransit({ movementId, lineItems, trackingInput, lineItemsMeta, idem }) {
+  const draft = await createInventoryShipmentDraft({ movementId, lineItems, lineItemsMeta, idem });
   const sid = String(draft?.id || "").trim();
   if (!sid) throw new Error("Shipment（下書き）のIDが取得できません");
+  // 同じキーの押し直しでは、Shopify は前に作った Shipment を今の状態で返す（docs/IDEMPOTENT_MIGRATION.md 3.3）。
+  // もう下書きでない（前の押し直しで IN_TRANSIT まで進んでいる）なら、追跡番号と発送済みにする所は飛ばす（もう一度送ると断られる）
+  const draftStatus = String(draft?.status || "").toUpperCase();
+  if (draftStatus && draftStatus !== "DRAFT") return draft;
   if (Object.keys(normalizeInventoryShipmentTrackingClean(trackingInput)).length > 0) {
     await inventoryShipmentSetTrackingSafe(sid, trackingInput);
   }
   return await inventoryShipmentMarkInTransit(sid);
 }
 
-async function createInventoryShipmentDraftChunked({ movementId, lineItems, lineItemsMeta }) {
+/** idemFor(i, n) → { key, tag }（編集のチェックポイントから） */
+async function createInventoryShipmentDraftChunked({ movementId, lineItems, lineItemsMeta, idemFor }) {
   const chunks = chunkLineItemsWithMeta(lineItems, lineItemsMeta);
   const shipments = [];
   for (let i = 0; i < chunks.length; i++) {
@@ -10011,6 +10218,7 @@ async function createInventoryShipmentDraftChunked({ movementId, lineItems, line
       movementId,
       lineItems: chunks[i].lineItems,
       lineItemsMeta: chunks[i].lineItemsMeta,
+      idem: idemFor?.(i, chunks.length),
     });
     shipments.push(sh);
   }
@@ -10782,76 +10990,13 @@ async function fetchInventoryShipmentEnriched(id, opts = {}) {
 /* =========================
 /* Receive shipment */
 
-async function receiveShipmentWithFallbackV2({ shipmentId, items }) {
-  const clean = (items || [])
-    .map((x) => ({
-      shipmentLineItemId: x.shipmentLineItemId || x.id || x.lineItemId || null,
-      quantity: Number(x.quantity || 0),
-
-      // 新しめのスキーマでは reason が必須になる場合があるため保険（ACCEPTED / REJECTED）
-      reason: String(x.reason || "ACCEPTED").trim().toUpperCase(),
-    }))
-    .filter((x) => x.shipmentLineItemId && x.quantity > 0);
-
-  if (clean.length === 0) return null;
-
-  if (clean.length > SHOPIFY_ADMIN_LINE_ITEMS_ARRAY_MAX) {
-    let last = null;
-    for (let i = 0; i < clean.length; i += SHOPIFY_ADMIN_LINE_ITEMS_ARRAY_MAX) {
-      const slice = clean.slice(i, i + SHOPIFY_ADMIN_LINE_ITEMS_ARRAY_MAX);
-      last = await receiveShipmentWithFallbackV2({ shipmentId, items: slice });
-    }
-    return last;
-  }
-
-  // 1) try: inventoryShipmentReceiveItems（古い環境向け）
-  try {
-    const m1 = `#graphql
-      mutation ReceiveItems($id: ID!, $items: [InventoryShipmentReceiveItemInput!]!) {
-        inventoryShipmentReceiveItems(id: $id, items: $items) {
-          inventoryShipment { id status }
-          userErrors { field message }
-        }
-      }`;
-    const d1 = await adminGraphql(m1, { id: shipmentId, items: clean });
-    assertNoUserErrors(d1?.inventoryShipmentReceiveItems, "inventoryShipmentReceiveItems");
-    return d1?.inventoryShipmentReceiveItems?.inventoryShipment ?? null;
-  } catch (e) {
-    const msg = String(e?.message ?? e);
-    if (!/doesn\\'t exist|Field .* doesn't exist|undefined/i.test(msg)) throw e;
-  }
-
-  // 2) fallback: inventoryShipmentReceive（現行スキーマは lineItems）
-  try {
-    const m2 = `#graphql
-      mutation Receive($id: ID!, $lineItems: [InventoryShipmentReceiveItemInput!]!) {
-        inventoryShipmentReceive(id: $id, lineItems: $lineItems) {
-          inventoryShipment { id status }
-          userErrors { field message }
-        }
-      }`;
-    const d2 = await adminGraphql(m2, { id: shipmentId, lineItems: clean });
-    assertNoUserErrors(d2?.inventoryShipmentReceive, "inventoryShipmentReceive");
-    return d2?.inventoryShipmentReceive?.inventoryShipment ?? null;
-  } catch (e) {
-    // もし reason が未対応のAPIバージョンなら、reason無しで再トライ
-    const msg = String(e?.message ?? e);
-    if (/reason/i.test(msg) && /(not defined by type|Unknown field|invalid)/i.test(msg)) {
-      const noReason = clean.map(({ shipmentLineItemId, quantity }) => ({ shipmentLineItemId, quantity }));
-
-      const m2b = `#graphql
-        mutation Receive($id: ID!, $lineItems: [InventoryShipmentReceiveItemInput!]!) {
-          inventoryShipmentReceive(id: $id, lineItems: $lineItems) {
-            inventoryShipment { id status }
-            userErrors { field message }
-          }
-        }`;
-      const d2b = await adminGraphql(m2b, { id: shipmentId, lineItems: noReason });
-      assertNoUserErrors(d2b?.inventoryShipmentReceive, "inventoryShipmentReceive");
-      return d2b?.inventoryShipmentReceive?.inventoryShipment ?? null;
-    }
-    throw e;
-  }
+/**
+ * 配送の受け取り。@idempotent 付きの共通の部品（extensions/common/shipmentReceive.js。入庫と同じもの）を使う。
+ * 250 件ずつに分ける・reason なしで送り直す、は前と同じ。前に毎回まず試していた inventoryShipmentReceiveItems
+ * （2026-01 に無い mutation）の道は消した（docs/IDEMPOTENT_MIGRATION.md 2 章・3 段目）。
+ */
+async function receiveShipmentWithFallbackV2({ shipmentId, items, op, stage, round }) {
+  return receiveShipmentIdempotent({ adminGraphql, assertNoUserErrors, shipmentId, items, op, stage, round });
 }
 
 // =========================================================
