@@ -140,7 +140,13 @@ export async function applyPendingCompleteFromBackup(
   // write 内のフル再読込（全チャンク）を省くため、直前の read を existingCounts として渡す。
   // 代わりに read 前のバージョンで楽観ロックし、他端末の書込と競合したら読み直してマージし直す。
   for (let casAttempt = 1; casAttempt <= COMPLETE_CAS_MAX_ATTEMPTS; casAttempt++) {
-    const expectedVersion = await getInventoryCountsVersion(admin);
+    let expectedVersion: number;
+    try {
+      // 読めないときは 1 とみなさず止める（stocktake-version.ts）
+      expectedVersion = await getInventoryCountsVersion(admin);
+    } catch (e: unknown) {
+      return { ok: false, error: e instanceof Error ? e.message : String(e), countId };
+    }
     let inventoryCounts: InventoryCount[];
     try {
       // shop は呼び出し側で dual-read したい場合に別途渡す。ここでは metafield 正本＋バックアップ適用。
