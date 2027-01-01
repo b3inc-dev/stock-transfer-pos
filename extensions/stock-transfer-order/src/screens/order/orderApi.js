@@ -878,7 +878,7 @@ export async function addOrderEntry(entry) {
     migrate: migrateOrderV1ToV2,
     entry,
     defaultChunkSize: CHUNK_SIZE_DEFAULT,
-    
+
   });
 }
 
