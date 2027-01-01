@@ -1,3 +1,4 @@
+import { appendHistoryEntry, historyChunkKeyAt, normalizeHistoryManifest, updateHistoryEntryById, buildHistoryFirstPage, historyFirstPageFields, parseHistoryChunkValue } from "../../../../common/chunkedHistory.js";
 import {
   isFreshVariantCacheEntry,
   registerVariantCacheForgetter,
@@ -487,7 +488,7 @@ async function readAdjustmentManifest() {
   if (raw == null || raw === "") return null;
   try {
     const o = JSON.parse(raw);
-    if (o && typeof o.chunkSize === "number" && typeof o.chunkCount === "number") return o;
+    if (o && typeof o.chunkSize === "number" && typeof o.chunkCount === "number") return normalizeHistoryManifest(o);
   } catch {}
   return null;
 }
@@ -512,7 +513,7 @@ async function migrateAdjustmentV1ToV2() {
   const ownerId = d?.currentAppInstallation?.id;
   if (!ownerId) throw new Error("currentAppInstallation.id が取得できません");
   const mutation = `#graphql mutation SetAdjChunks($metafields: [MetafieldsSetInput!]!) { metafieldsSet(metafields: $metafields) { metafields { id namespace key } userErrors { field message } } }`;
-  const metaValue = JSON.stringify({ chunkSize, chunkCount: chunks.length });
+  const metaValue = JSON.stringify({ chunkSize, chunkCount: chunks.length, totalCount: arr.length });
   const metafields = [
     { ownerId, namespace: ADJUSTMENT_NS, key: ADJUSTMENT_V2_META_KEY, type: "json", value: metaValue },
     ...chunks.map((chunk, i) => ({ ownerId, namespace: ADJUSTMENT_NS, key: `${ADJUSTMENT_V2_CHUNK_PREFIX}${i}`, type: "json", value: JSON.stringify(chunk) })),
@@ -537,20 +538,17 @@ export async function readAdjustmentEntriesFirstPage() {
     manifest = await readAdjustmentManifest();
   }
   if (!manifest || manifest.chunkCount === 0) return { entries: [], hasMore: false, chunkCount: 0 };
-  const chunkKey0 = `${ADJUSTMENT_V2_CHUNK_PREFIX}0`;
-  const gql = `#graphql query AdjFirstPage { currentAppInstallation { meta: metafield(namespace: "${ADJUSTMENT_NS}", key: "${ADJUSTMENT_V2_META_KEY}") { value } chunk0: metafield(namespace: "${ADJUSTMENT_NS}", key: "${chunkKey0}") { value } } }`;
+  const fields = historyFirstPageFields(ADJUSTMENT_NS, ADJUSTMENT_V2_CHUNK_PREFIX, manifest);
+  const gql = `#graphql query AdjFirstPage { currentAppInstallation { ${fields} } }`;
   const data = await graphql(gql);
-  const chunkRaw = data?.currentAppInstallation?.chunk0?.value ?? "[]";
-  try {
-    const list = JSON.parse(chunkRaw);
-    const fullList = Array.isArray(list) ? list : [];
-    const limit = await getAdjustmentInitialDisplayLimit();
-    const entries = fullList.slice(0, limit);
-    const hasMore = fullList.length > limit || manifest.chunkCount > 1;
-    return { entries, hasMore, chunkCount: manifest.chunkCount };
-  } catch {
-    return { entries: [], hasMore: false, chunkCount: manifest.chunkCount };
-  }
+  const inst = data?.currentAppInstallation ?? {};
+  const limit = await getAdjustmentInitialDisplayLimit();
+  return buildHistoryFirstPage(
+    parseHistoryChunkValue(inst.chunk0?.value),
+    manifest.chunkCount >= 2 ? parseHistoryChunkValue(inst.chunk1?.value) : null,
+    limit,
+    manifest.chunkCount
+  );
 }
 
 /** 指定IDのエントリを1件取得（一覧タップ後の詳細用） */
@@ -564,7 +562,7 @@ export async function readAdjustmentEntryById(entryId) {
   }
   if (!manifest || manifest.chunkCount === 0) return null;
   for (let i = 0; i < manifest.chunkCount; i++) {
-    const key = `${ADJUSTMENT_V2_CHUNK_PREFIX}${i}`;
+    const key = historyChunkKeyAt(ADJUSTMENT_V2_CHUNK_PREFIX, manifest, i);
     const gql = `#graphql query AdjChunk($key: String!) { currentAppInstallation { metafield(namespace: "${ADJUSTMENT_NS}", key: $key) { value } } }`;
     const d = await graphql(gql, { key });
     const raw = d?.currentAppInstallation?.metafield?.value ?? "[]";
@@ -582,7 +580,7 @@ export async function readAdjustmentEntryById(entryId) {
 export async function readAdjustmentEntriesPage(pageIndex) {
   const manifest = await readAdjustmentManifest();
   if (!manifest || pageIndex < 0 || pageIndex >= manifest.chunkCount) return { entries: [] };
-  const key = `${ADJUSTMENT_V2_CHUNK_PREFIX}${pageIndex}`;
+  const key = historyChunkKeyAt(ADJUSTMENT_V2_CHUNK_PREFIX, manifest, pageIndex);
   const gql = `#graphql query AdjChunk($key: String!) { currentAppInstallation { metafield(namespace: "${ADJUSTMENT_NS}", key: $key) { value } } }`;
   const d = await graphql(gql, { key });
   const raw = d?.currentAppInstallation?.metafield?.value ?? "[]";
@@ -603,7 +601,7 @@ export async function readAdjustmentEntriesFull() {
   if (!manifest || manifest.chunkCount === 0) return [];
   const all = [];
   for (let i = 0; i < manifest.chunkCount; i++) {
-    const key = `${ADJUSTMENT_V2_CHUNK_PREFIX}${i}`;
+    const key = historyChunkKeyAt(ADJUSTMENT_V2_CHUNK_PREFIX, manifest, i);
     const gql = `#graphql query AdjChunk($key: String!) { currentAppInstallation { metafield(namespace: "${ADJUSTMENT_NS}", key: $key) { value } } }`;
     const d = await graphql(gql, { key });
     const raw = d?.currentAppInstallation?.metafield?.value ?? "[]";
@@ -632,7 +630,7 @@ export async function writeAdjustmentEntries(entries) {
   const ownerId = d?.currentAppInstallation?.id;
   if (!ownerId) throw new Error("currentAppInstallation.id が取得できません");
   const mutation = `#graphql mutation SetAdjustment($metafields: [MetafieldsSetInput!]!) { metafieldsSet(metafields: $metafields) { metafields { id namespace key } userErrors { field message } } }`;
-  const metaValue = JSON.stringify({ chunkSize, chunkCount: chunks.length });
+  const metaValue = JSON.stringify({ chunkSize, chunkCount: chunks.length, totalCount: arr.length });
   const metafields = [
     { ownerId, namespace: ADJUSTMENT_NS, key: ADJUSTMENT_V2_META_KEY, type: "json", value: metaValue },
     ...chunks.map((chunk, i) => ({ ownerId, namespace: ADJUSTMENT_NS, key: `${ADJUSTMENT_V2_CHUNK_PREFIX}${i}`, type: "json", value: JSON.stringify(chunk) })),
@@ -806,4 +804,27 @@ export async function fetchSettings() {
       },
     };
   }
+}
+
+/**
+ * 履歴に 1 件足す（目次といちばん新しいチャンクだけを読み書き。同じ ID があれば書かない）。
+ * 12/31 ロスの確定が全部の読み書きで 20 秒を超えた件と同じ直し（common/chunkedHistory.js）。
+ */
+export async function addAdjustmentEntry(entry) {
+  return appendHistoryEntry({
+    graphql,
+    ns: ADJUSTMENT_NS,
+    metaKey: ADJUSTMENT_V2_META_KEY,
+    chunkPrefix: ADJUSTMENT_V2_CHUNK_PREFIX,
+    readManifest: readAdjustmentManifest,
+    migrate: migrateAdjustmentV1ToV2,
+    entry,
+    defaultChunkSize: ADJUSTMENT_CHUNK_SIZE_DEFAULT,
+    nameFor: (total) => ({ adjustmentName: `#A${String(total + 1).padStart(4, "0")}` }),
+  });
+}
+
+/** ID の記録を書きかえる（その記録のチャンク 1 つだけを書き直す）。見つからなければ null */
+export async function updateAdjustmentEntryById(entryId, patch) {
+  return updateHistoryEntryById({ graphql, ns: ADJUSTMENT_NS, chunkPrefix: ADJUSTMENT_V2_CHUNK_PREFIX, readManifest: readAdjustmentManifest, id: entryId, patch });
 }

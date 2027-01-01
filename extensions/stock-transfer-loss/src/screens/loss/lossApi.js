@@ -4,6 +4,7 @@ import {
   removeInventoryItemsFromCacheMap,
 } from "../../../../common/variantCacheFreshness.js";
 import { buildVariantSearchQuery } from "../../../../common/variantSearch.js";
+import { buildHistoryFirstPage, historyFirstPageFields, parseHistoryChunkValue } from "../../../../common/chunkedHistory.js";
 const LOSS_NS = "stock_transfer_pos";
 const LOSS_KEY = "loss_entries_v1";
 const SHOPIFY = globalThis?.shopify ?? {};
@@ -578,20 +579,18 @@ export async function readLossEntriesFirstPage() {
     manifest = await readLossManifest();
   }
   if (!manifest || manifest.chunkCount === 0) return { entries: [], hasMore: false, chunkCount: 0 };
-  const chunkKey0 = lossChunkKeyAt(manifest, 0);
-  const gql = `#graphql query LossFirstPage { currentAppInstallation { meta: metafield(namespace: "${LOSS_NS}", key: "${LOSS_V2_META_KEY}") { value } chunk0: metafield(namespace: "${LOSS_NS}", key: "${chunkKey0}") { value } } }`;
+  // 先頭のチャンクが少ないときは 2 番目もつなぐ（#226 見直し P2・extensions/common/chunkedHistory.js）
+  const fields = historyFirstPageFields(LOSS_NS, LOSS_V2_CHUNK_PREFIX, manifest);
+  const gql = `#graphql query LossFirstPage { currentAppInstallation { ${fields} } }`;
   const data = await graphql(gql);
-  const chunkRaw = data?.currentAppInstallation?.chunk0?.value ?? "[]";
-  try {
-    const list = JSON.parse(chunkRaw);
-    const fullList = Array.isArray(list) ? list : [];
-    const limit = await getLossInitialDisplayLimit();
-    const entries = fullList.slice(0, limit);
-    const hasMore = fullList.length > limit || manifest.chunkCount > 1;
-    return { entries, hasMore, chunkCount: manifest.chunkCount };
-  } catch {
-    return { entries: [], hasMore: false, chunkCount: manifest.chunkCount };
-  }
+  const inst = data?.currentAppInstallation ?? {};
+  const limit = await getLossInitialDisplayLimit();
+  return buildHistoryFirstPage(
+    parseHistoryChunkValue(inst.chunk0?.value),
+    manifest.chunkCount >= 2 ? parseHistoryChunkValue(inst.chunk1?.value) : null,
+    limit,
+    manifest.chunkCount
+  );
 }
 
 /** 指定IDのエントリを1件取得（一覧タップ後の詳細用。チャンクを順に読んで該当を探す） */
