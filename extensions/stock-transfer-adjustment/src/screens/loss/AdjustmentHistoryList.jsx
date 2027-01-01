@@ -1,4 +1,5 @@
 import { useState, useMemo, useCallback, useEffect, useRef } from "preact/hooks";
+import { appendUniqueById } from "../../../../common/appendUniqueById.js";
 import {
   readAdjustmentEntriesFirstPage,
   readAdjustmentEntriesPage,
@@ -303,7 +304,7 @@ export function AdjustmentHistoryList({ onBack, locations: locationsProp = [], s
       const result = await readAdjustmentEntriesPage(loadedChunkCount);
       const next = Array.isArray(result.entries) ? result.entries : [];
       next.forEach((e) => fullEntriesByIdRef.current.set(e.id, e));
-      setEntries((prev) => [...prev, ...next.map(stripEntryForList)]);
+      setEntries((prev) => appendUniqueById(prev, next.map(stripEntryForList)));
       setLoadedChunkCount((prev) => prev + 1);
     } catch (e) {
       setHistoryError(String(e?.message ?? e));
