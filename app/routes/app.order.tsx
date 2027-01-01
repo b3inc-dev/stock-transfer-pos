@@ -8,13 +8,19 @@ import { withGraphQLRetry } from "../utils/graphql-with-retry";
 import type { SettingsV1, OrderCsvColumn, OrderDestinationOption, LocationNode, OrderRequestItem, OrderRequestEntry, PurchaseEntry } from "../types";
 import { getDateInShopTimezone, extractDateFromISO, formatDateTimeInShopTimezone, getShopTimezone } from "../utils/timezone";
 import { adminPlanRedirect } from "../utils/plan-gate.server";
+import {
+  readChunkedHistory,
+  replaceChunkedHistoryEntries,
+  addChunkedHistoryEntryFull,
+  ORDER_HISTORY_KEYS,
+  PURCHASE_HISTORY_KEYS,
+} from "../utils/chunked-history.server";
 import { createOrderTransferIdempotent } from "../utils/admin-order-transfer.server";
 import {
   ADMIN_IDEMPOTENCY_KIND,
   ADMIN_UNCERTAIN_MESSAGE,
   adminRecordSaveFailedMessage,
   buildAdminIdempotency,
-  metafieldsSetError,
   readAdminOpKey,
   readRevertRound,
   type AdminOpKeyInput,
@@ -23,8 +29,6 @@ import { useAdminOpKey } from "../utils/use-admin-op-key";
 
 const ORDER_NS = "stock_transfer_pos";
 const ORDER_KEY = "order_request_entries_v1";
-const PURCHASE_NS = "stock_transfer_pos";
-const PURCHASE_KEY = "purchase_entries_v1";
 
 // 型定義は app/types.ts に集約。後方互換のため re-export する
 export type { LocationNode, OrderRequestItem, OrderRequestEntry, PurchaseEntry } from "../types";
@@ -118,33 +122,11 @@ async function createTransferForOrder(
 async function createPurchaseFromOrder(
   admin: AdminGraphQL,
   orderEntry: OrderRequestEntry,
-  approvedItems: OrderRequestItem[],
-  appInstallationId: string
+  approvedItems: OrderRequestItem[]
 ): Promise<{ purchaseId: string | null; purchaseName: string | null; error: string | null }> {
   try {
-    // 既存の仕入予定を読み込む
-    const purchaseResp = await admin.graphql(
-      `#graphql
-        query PurchaseEntries {
-          currentAppInstallation {
-            id
-            metafield(namespace: "${PURCHASE_NS}", key: "${PURCHASE_KEY}") { value }
-          }
-        }
-      `
-    );
-
-    const purchaseData = await purchaseResp.json();
-    const purchaseRaw = purchaseData?.data?.currentAppInstallation?.metafield?.value;
-    let existingPurchases: PurchaseEntry[] = [];
-    if (typeof purchaseRaw === "string" && purchaseRaw) {
-      try {
-        const parsed = JSON.parse(purchaseRaw);
-        existingPurchases = Array.isArray(parsed) ? parsed : [];
-      } catch {
-        existingPurchases = [];
-      }
-    }
+    // 既存の仕入予定を読み込む（v2 があればそれ・無ければ v1。app/utils/chunked-history.server.ts）
+    const existingPurchases: PurchaseEntry[] = (await readChunkedHistory<PurchaseEntry>(admin, PURCHASE_HISTORY_KEYS)).entries;
 
     // 発注名称を引き継ぐ。同一発注から複数回「仕入に反映」した場合は -1, -2 を付与
     const orderDisplayName = orderEntry.orderName?.trim() || "";
@@ -215,32 +197,11 @@ async function createPurchaseFromOrder(
       createdAt: new Date().toISOString(),
     };
 
-    // 仕入予定を保存
-    const updatedPurchases = [...existingPurchases, newPurchase];
-
-    await admin.graphql(
-      `#graphql
-        mutation SetPurchaseEntries($metafields: [MetafieldsSetInput!]!) {
-          metafieldsSet(metafields: $metafields) {
-            metafields { id namespace key }
-            userErrors { field message }
-          }
-        }
-      `,
-      {
-        variables: {
-          metafields: [
-            {
-              ownerId: appInstallationId,
-              namespace: PURCHASE_NS,
-              key: PURCHASE_KEY,
-              type: "json",
-              value: JSON.stringify(updatedPurchases),
-            },
-          ],
-        },
-      }
-    );
+    // 仕入予定を保存（v2 の店では先頭に足して全部を書き直す＝仕入のタイルと同じ形。v1 の店では前と同じく最後に足す）
+    const { error: purchaseSaveError } = await addChunkedHistoryEntryFull<PurchaseEntry>(admin, PURCHASE_HISTORY_KEYS, newPurchase);
+    if (purchaseSaveError) {
+      return { purchaseId: null, purchaseName: null, error: `仕入予定を保存できませんでした（${purchaseSaveError}）` };
+    }
 
     return { purchaseId, purchaseName, error: null };
   } catch (e) {
@@ -258,7 +219,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
     // ショップのタイムゾーンを取得
     const shopTimezone = await getShopTimezone(admin);
 
-  const [locResp, appResp, settingsResp] = await Promise.all([
+  const [locResp, settingsResp, history] = await Promise.all([
     admin.graphql(
       `#graphql
         query Locations($first: Int!) {
@@ -271,16 +232,6 @@ export async function loader({ request }: LoaderFunctionArgs) {
     ),
     admin.graphql(
       `#graphql
-        query OrderRequests {
-          currentAppInstallation {
-            id
-            metafield(namespace: "${ORDER_NS}", key: "${ORDER_KEY}") { value }
-          }
-        }
-      `
-    ),
-    admin.graphql(
-      `#graphql
         query Settings {
           currentAppInstallation {
             id
@@ -289,10 +240,10 @@ export async function loader({ request }: LoaderFunctionArgs) {
         }
       `
     ),
+    readChunkedHistory<OrderRequestEntry>(admin, ORDER_HISTORY_KEYS),
   ]);
 
   const locData = await locResp.json();
-  const appData = await appResp.json();
   const settingsData = await settingsResp.json();
 
   const locations: LocationNode[] = locData?.data?.locations?.nodes ?? [];
@@ -319,16 +270,8 @@ export async function loader({ request }: LoaderFunctionArgs) {
   ];
   const csvExportColumns = settings?.order?.csvExportColumns || DEFAULT_CSV_COLUMNS;
 
-  let entries: OrderRequestEntry[] = [];
-  const raw = appData?.data?.currentAppInstallation?.metafield?.value;
-  if (typeof raw === "string" && raw) {
-    try {
-      const parsed = JSON.parse(raw);
-      entries = Array.isArray(parsed) ? parsed : [];
-    } catch {
-      entries = [];
-    }
-  }
+  // v2（POS が今書いている形）があればそれを、無ければ前の v1 を読む（app/utils/chunked-history.server.ts）
+  let entries: OrderRequestEntry[] = history.entries;
 
   // createdAt の新しい順にソート
   entries = [...entries].sort((a, b) => {
@@ -394,9 +337,10 @@ export async function loader({ request }: LoaderFunctionArgs) {
   });
 
   // orderNameを割り当てたエントリがある場合、metafieldに保存する
-  if (needsUpdate) {
+  // 名前の書き戻しは前の v1 のときだけ（v2 のときに v1 へ書いても、古い一覧を上書きするだけ）
+  if (needsUpdate && history.source === "v1") {
     try {
-      const appInstallationId = appData?.data?.currentAppInstallation?.id;
+      const appInstallationId = history.appInstallationId;
       if (appInstallationId) {
         await admin.graphql(
           `#graphql
@@ -479,28 +423,15 @@ export async function action({ request }: ActionFunctionArgs) {
       return { error: "entryId is required" };
     }
 
-    const appResp = await admin.graphql(
-      `#graphql
-        query OrderRequests {
-          currentAppInstallation {
-            id
-            metafield(namespace: "${ORDER_NS}", key: "${ORDER_KEY}") { value }
-          }
-        }
-      `
-    );
-
-    const appData = await appResp.json();
-    const raw = appData?.data?.currentAppInstallation?.metafield?.value;
-    let entries: OrderRequestEntry[] = [];
-    if (typeof raw === "string" && raw) {
-      try {
-        const parsed = JSON.parse(raw);
-        entries = Array.isArray(parsed) ? parsed : [];
-      } catch {
-        entries = [];
-      }
-    }
+    // 発注の記録は v2（POS が書いている形）があればそれを、無ければ前の v1 を読む（app/utils/chunked-history.server.ts）
+    const history = await readChunkedHistory<OrderRequestEntry>(admin, ORDER_HISTORY_KEYS);
+    const entries: OrderRequestEntry[] = history.entries;
+    // 書くときは、その ID の記録が入っているチャンクだけ（v1 の店では前と同じく v1）。保存できなければ文を返す
+    const saveOrderEntry = async (updated: OrderRequestEntry[]): Promise<string | null> => {
+      const next = updated.find((e) => e.id === entryId);
+      if (!next) return "記録が見つかりません";
+      return (await replaceChunkedHistoryEntries(admin, ORDER_HISTORY_KEYS, { [entryId]: next })).error;
+    };
 
     const entry = entries.find((e) => e.id === entryId);
     if (!entry) {
@@ -637,31 +568,9 @@ export async function action({ request }: ActionFunctionArgs) {
                   : e
               );
               
-              const appInstallationId = appData?.data?.currentAppInstallation?.id;
+              const appInstallationId = history.appInstallationId;
               if (appInstallationId) {
-                await admin.graphql(
-                  `#graphql
-                    mutation SetOrderEntries($metafields: [MetafieldsSetInput!]!) {
-                      metafieldsSet(metafields: $metafields) {
-                        metafields { id namespace key }
-                        userErrors { field message }
-                      }
-                    }
-                  `,
-                  {
-                    variables: {
-                      metafields: [
-                        {
-                          ownerId: appInstallationId,
-                          namespace: ORDER_NS,
-                          key: ORDER_KEY,
-                          type: "json",
-                          value: JSON.stringify(updatedEntries),
-                        },
-                      ],
-                    },
-                  }
-                );
+                await saveOrderEntry(updatedEntries);
               }
             }
             
@@ -683,7 +592,7 @@ export async function action({ request }: ActionFunctionArgs) {
         return { error: "この発注は承認済みではないため、取り消しできません" };
       }
 
-      const appInstallationId = appData?.data?.currentAppInstallation?.id;
+      const appInstallationId = history.appInstallationId;
       if (!appInstallationId) {
         return { error: "currentAppInstallation.id が取得できません" };
       }
@@ -707,31 +616,7 @@ export async function action({ request }: ActionFunctionArgs) {
       );
 
       // Metafield に保存。保存の答えを見る（失敗したのに「取り消した」と見せない。在庫・Transfer は書かない）
-      const cancelMfError = await metafieldsSetError(() =>
-        admin.graphql(
-          `#graphql
-            mutation SetOrderEntries($metafields: [MetafieldsSetInput!]!) {
-              metafieldsSet(metafields: $metafields) {
-                metafields { id namespace key }
-                userErrors { field message }
-              }
-            }
-          `,
-          {
-            variables: {
-              metafields: [
-                {
-                  ownerId: appInstallationId,
-                  namespace: ORDER_NS,
-                  key: ORDER_KEY,
-                  type: "json",
-                  value: JSON.stringify(updatedEntries),
-                },
-              ],
-            },
-          }
-        )
-      );
+      const cancelMfError = await saveOrderEntry(updatedEntries);
       if (cancelMfError) {
         console.error(`[order cancelApproval] metafieldsSet failed: ${cancelMfError}`);
         return {
@@ -776,7 +661,7 @@ export async function action({ request }: ActionFunctionArgs) {
         return { error: "この発注は既に処理済みのため承認できません" };
       }
 
-      const appInstallationId = appData?.data?.currentAppInstallation?.id;
+      const appInstallationId = history.appInstallationId;
       if (!appInstallationId) {
         return { error: "currentAppInstallation.id が取得できません" };
       }
@@ -808,7 +693,7 @@ export async function action({ request }: ActionFunctionArgs) {
       let purchaseName: string | null = null;
       let purchaseError: string | null = null;
       if (reflectToPurchase) {
-        const purchaseResult = await createPurchaseFromOrder(admin, entry, approvedItems, appInstallationId);
+        const purchaseResult = await createPurchaseFromOrder(admin, entry, approvedItems);
         purchaseId = purchaseResult.purchaseId;
         purchaseName = purchaseResult.purchaseName;
         purchaseError = purchaseResult.error;
@@ -836,31 +721,7 @@ export async function action({ request }: ActionFunctionArgs) {
 
       // Metafield に保存。Transfer を作ったあとの記録の保存が失敗したら uncertain（opKey を変えない。
       // 押し直すと同じキー → Shopify は同じ Transfer を返し、記録だけ書き直す）
-      const mfError = await metafieldsSetError(() =>
-        admin.graphql(
-          `#graphql
-            mutation SetOrderEntries($metafields: [MetafieldsSetInput!]!) {
-              metafieldsSet(metafields: $metafields) {
-                metafields { id namespace key }
-                userErrors { field message }
-              }
-            }
-          `,
-          {
-            variables: {
-              metafields: [
-                {
-                  ownerId: appInstallationId,
-                  namespace: ORDER_NS,
-                  key: ORDER_KEY,
-                  type: "json",
-                  value: JSON.stringify(updatedEntries),
-                },
-              ],
-            },
-          }
-        )
-      );
+      const mfError = await saveOrderEntry(updatedEntries);
       if (mfError) {
         console.error(`[order approve] metafieldsSet failed after transfer create: ${mfError}`);
         return { error: adminRecordSaveFailedMessage(mfError), opKeyResult: "uncertain" as const, opKey: adminOp.opKey };
@@ -887,7 +748,7 @@ export async function action({ request }: ActionFunctionArgs) {
         return { error: "この発注は承認済みではないため、取り消しできません" };
       }
 
-      const appInstallationId = appData?.data?.currentAppInstallation?.id;
+      const appInstallationId = history.appInstallationId;
       if (!appInstallationId) {
         return { error: "currentAppInstallation.id が取得できません" };
       }
@@ -911,31 +772,7 @@ export async function action({ request }: ActionFunctionArgs) {
       );
 
       // Metafield に保存。保存の答えを見る（失敗したのに「取り消した」と見せない。在庫・Transfer は書かない）
-      const cancelMfError = await metafieldsSetError(() =>
-        admin.graphql(
-          `#graphql
-            mutation SetOrderEntries($metafields: [MetafieldsSetInput!]!) {
-              metafieldsSet(metafields: $metafields) {
-                metafields { id namespace key }
-                userErrors { field message }
-              }
-            }
-          `,
-          {
-            variables: {
-              metafields: [
-                {
-                  ownerId: appInstallationId,
-                  namespace: ORDER_NS,
-                  key: ORDER_KEY,
-                  type: "json",
-                  value: JSON.stringify(updatedEntries),
-                },
-              ],
-            },
-          }
-        )
-      );
+      const cancelMfError = await saveOrderEntry(updatedEntries);
       if (cancelMfError) {
         console.error(`[order cancelApproval] metafieldsSet failed: ${cancelMfError}`);
         return {
@@ -958,7 +795,7 @@ export async function action({ request }: ActionFunctionArgs) {
     if (intent === "updateDestination") {
       const newDestination = String(formData.get("destination") || "").trim() || undefined;
 
-      const appInstallationId = appData?.data?.currentAppInstallation?.id;
+      const appInstallationId = history.appInstallationId;
       if (!appInstallationId) {
         return { error: "currentAppInstallation.id が取得できません" };
       }
@@ -973,29 +810,10 @@ export async function action({ request }: ActionFunctionArgs) {
       );
 
       // Metafield に保存
-      await admin.graphql(
-        `#graphql
-          mutation SetOrderEntries($metafields: [MetafieldsSetInput!]!) {
-            metafieldsSet(metafields: $metafields) {
-              metafields { id namespace key }
-              userErrors { field message }
-            }
-          }
-        `,
-        {
-          variables: {
-            metafields: [
-              {
-                ownerId: appInstallationId,
-                namespace: ORDER_NS,
-                key: ORDER_KEY,
-                type: "json",
-                value: JSON.stringify(updatedEntries),
-              },
-            ],
-          },
-        }
-      );
+      const destError = await saveOrderEntry(updatedEntries);
+      if (destError) {
+        return { error: `発注先を保存できませんでした（${destError}）。画面を読み込み直してから、もう一度お試しください。` };
+      }
 
       return {
         ok: true,
