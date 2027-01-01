@@ -8,6 +8,7 @@ import { withGraphQLRetry } from "../utils/graphql-with-retry";
 import { getDateInShopTimezone, extractDateFromISO, getShopTimezone } from "../utils/timezone";
 import type { LocationNode, AdjustmentEntryItem, AdjustmentEntry } from "../types";
 import { adminPlanRedirect } from "../utils/plan-gate.server";
+import { readChunkedHistory, ADJUSTMENT_HISTORY_KEYS } from "../utils/chunked-history.server";
 import { StateBadge, StatusBanner } from "../components/admin-ui";
 
 const ADJUSTMENT_NS = "stock_transfer_pos";
@@ -40,7 +41,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
     // ショップのタイムゾーンを取得
     const shopTimezone = await getShopTimezone(admin);
 
-  const [locResp, appResp, settingsResp] = await Promise.all([
+  const [locResp, settingsResp, history] = await Promise.all([
     admin.graphql(
       `#graphql
         query Locations($first: Int!) {
@@ -51,16 +52,6 @@ export async function loader({ request }: LoaderFunctionArgs) {
     ),
     admin.graphql(
       `#graphql
-        query AdjustmentEntries {
-          currentAppInstallation {
-            id
-            metafield(namespace: "${ADJUSTMENT_NS}", key: "${ADJUSTMENT_KEY}") { value }
-          }
-        }
-      `
-    ),
-    admin.graphql(
-      `#graphql
         query LossSettings {
           currentAppInstallation {
             metafield(namespace: "${SETTINGS_NS}", key: "${SETTINGS_KEY}") { value }
@@ -68,23 +59,15 @@ export async function loader({ request }: LoaderFunctionArgs) {
         }
       `
     ),
+    readChunkedHistory<AdjustmentEntry>(admin, ADJUSTMENT_HISTORY_KEYS),
   ]);
 
   const locData = await locResp.json();
-  const appData = await appResp.json();
   const settingsData = await settingsResp.json();
   const locations: LocationNode[] = locData?.data?.locations?.nodes ?? [];
 
-  let entries: AdjustmentEntry[] = [];
-  const raw = appData?.data?.currentAppInstallation?.metafield?.value;
-  if (typeof raw === "string" && raw) {
-    try {
-      const parsed = JSON.parse(raw);
-      entries = Array.isArray(parsed) ? parsed : [];
-    } catch {
-      entries = [];
-    }
-  }
+  // v2（POS が今書いている形）があればそれを、無ければ前の v1 を読む（app/utils/chunked-history.server.ts）
+  const entries: AdjustmentEntry[] = history.entries;
 
   // ✅ 既存のエントリにadjustmentNameが設定されていない場合、createdAtの順序に基づいて連番を割り当てる
   // これにより、既存のエントリにも固定の連番が割り当てられ、新しいエントリが追加されても既存のエントリの連番は変わらなくなる
@@ -143,9 +126,10 @@ export async function loader({ request }: LoaderFunctionArgs) {
   });
 
   // adjustmentNameを割り当てたエントリがある場合、metafieldに保存する
-  if (needsUpdate) {
+  // 名前の書き戻しは前の v1 のときだけ。v2 のときに v1 へ書くと、移したときの古い一覧を上書きするだけになる
+  if (needsUpdate && history.source === "v1") {
     try {
-      const appInstallationId = appData?.data?.currentAppInstallation?.id;
+      const appInstallationId = history.appInstallationId;
       if (appInstallationId) {
         await admin.graphql(
           `#graphql
@@ -232,27 +216,7 @@ export async function action({ request }: ActionFunctionArgs) {
     }
 
     // 調整エントリを取得
-    const appResp = await admin.graphql(
-      `#graphql
-        query AdjustmentEntries {
-          currentAppInstallation {
-            metafield(namespace: "${ADJUSTMENT_NS}", key: "${ADJUSTMENT_KEY}") { value }
-          }
-        }
-      `
-    );
-
-    const appData = await appResp.json();
-    const raw = appData?.data?.currentAppInstallation?.metafield?.value;
-    let entries: AdjustmentEntry[] = [];
-    if (typeof raw === "string" && raw) {
-      try {
-        const parsed = JSON.parse(raw);
-        entries = Array.isArray(parsed) ? parsed : [];
-      } catch {
-        entries = [];
-      }
-    }
+    const { entries } = await readChunkedHistory<AdjustmentEntry>(admin, ADJUSTMENT_HISTORY_KEYS);
 
     const entry = entries.find((e) => e.id === entryId);
     if (!entry) {
