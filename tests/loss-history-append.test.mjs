@@ -74,7 +74,9 @@ test("先頭のチャンクに空きがあればそこに足す。読むのは�
   const readKeys = calls.filter((c) => !/metafieldsSet/.test(c.query)).map((c) => c.variables?.key ?? "meta");
   assert.deepEqual(readKeys, ["meta", "loss_entries_v2_3"]);
   const first = await api.readLossEntriesFirstPage();
-  assert.deepEqual(first.entries.map((e) => e.id), ["new2", "new1"]);
+  // 先頭が 2 件だけなので 2 番目のチャンクもつなぐ（#226 見直し P2）
+  assert.deepEqual(first.entries.slice(0, 3).map((e) => e.id), ["new2", "new1", "e250"]);
+  assert.equal(first.loadedChunks, 2);
   assert.equal(first.hasMore, true);
   assert.equal(first.chunkCount, 4);
 });

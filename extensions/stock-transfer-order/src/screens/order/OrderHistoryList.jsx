@@ -1,10 +1,10 @@
 import { useState, useMemo, useCallback, useEffect, useRef } from "preact/hooks";
+import { appendUniqueById } from "../../../../common/appendUniqueById.js";
 import {
   readOrderEntriesFirstPage,
   readOrderEntriesPage,
-  readOrderEntriesFull,
   readOrderEntryById,
-  writeOrderEntries,
+  updateOrderEntryById,
   fetchLocations,
   fetchVariantImage,
   fetchSettings,
@@ -243,7 +243,7 @@ export function OrderHistoryList({
       raw.forEach((e) => fullEntriesByIdRef.current.set(e.id, e));
       setEntries(raw.map(stripEntryForList));
       setChunkCount(result.chunkCount ?? 0);
-      setLoadedChunkCount(1);
+      setLoadedChunkCount(result?.loadedChunks ?? 1);
     } catch (e) {
       setHistoryError(String(e?.message ?? e));
       setEntries([]);
@@ -316,7 +316,7 @@ export function OrderHistoryList({
       const result = await readOrderEntriesPage(loadedChunkCount);
       const next = Array.isArray(result.entries) ? result.entries : [];
       next.forEach((e) => fullEntriesByIdRef.current.set(e.id, e));
-      setEntries((prev) => [...prev, ...next.map(stripEntryForList)]);
+      setEntries((prev) => appendUniqueById(prev, next.map(stripEntryForList)));
       setLoadedChunkCount((prev) => prev + 1);
     } catch (e) {
       setHistoryError(String(e?.message ?? e));
@@ -351,17 +351,15 @@ export function OrderHistoryList({
       if (!entry || entry.status !== "pending") return;
       setCancelling(entry.id);
       try {
-        const full = await readOrderEntriesFull();
-        const updated = full.map((e) =>
-          e.id === entry.id ? { ...e, status: "cancelled" } : e
-        );
-        await writeOrderEntries(updated);
+        // その記録が入っているチャンク 1 つだけを書き直す（全部の書き直しは件数が増えると 20 秒で切れる）
+        const updated = await updateOrderEntryById(entry.id, (e) => ({ ...e, status: "cancelled" }));
+        if (!updated) throw new Error("発注の記録が見つかりません");
         const result = await readOrderEntriesFirstPage();
         const raw = Array.isArray(result.entries) ? result.entries : [];
         fullEntriesByIdRef.current = new Map(raw.map((e) => [e.id, e]));
         setEntries(raw.map(stripEntryForList));
         setChunkCount(result.chunkCount ?? 0);
-        setLoadedChunkCount(1);
+        setLoadedChunkCount(result?.loadedChunks ?? 1);
         setDetailId("");
         setDetailEntry(null);
         toast("発注をキャンセルしました（在庫は変わりません）");
