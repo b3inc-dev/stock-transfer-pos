@@ -23,10 +23,10 @@ test("先頭のチャンクが表示件数より少なく、チャンクが 2 �
   assert.equal(r2.hasMore, false);
 });
 
-test("先頭が足りているとき・チャンクが 1 つのときは前と同じ", () => {
+test("先頭が足りているときは先頭だけ。表示件数より多くても切らない（切ると次のページにも出ない）", () => {
   const c0 = Array.from({ length: 120 }, (_, i) => ({ id: `a${i}` }));
   const r = buildHistoryFirstPage(c0, [{ id: "b0" }], 100, 2);
-  assert.equal(r.entries.length, 100);
+  assert.equal(r.entries.length, 120);
   assert.equal(r.loadedChunks, 1);
   assert.equal(r.hasMore, true);
   const one = buildHistoryFirstPage([{ id: "a0" }], null, 100, 1);
@@ -50,6 +50,7 @@ test("同じ ID がチャンクをまたいでいても全部書きかえ、入�
     ["p_2", JSON.stringify([{ id: "x", s: "ok" }])],
   ]);
   const writes = [];
+  const reads = [];
   const graphql = async (query, vars) => {
     if (/metafieldsSet/.test(query)) {
       for (const m of vars.metafields) {
@@ -58,7 +59,10 @@ test("同じ ID がチャンクをまたいでいても全部書きかえ、入�
       }
       return { metafieldsSet: { metafields: [], userErrors: [] } };
     }
-    return { currentAppInstallation: { id: "gid://shopify/AppInstallation/1", metafield: { value: store.get(vars.key) } } };
+    reads.push(query);
+    const inst = { id: "gid://shopify/AppInstallation/1" };
+    for (const m of query.matchAll(/(\w+): metafield\(namespace: "ns", key: "([^"]+)"\)/g)) inst[m[1]] = { value: store.get(m[2]) };
+    return { currentAppInstallation: inst };
   };
   const updated = await updateHistoryEntryById({
     graphql,
@@ -70,6 +74,7 @@ test("同じ ID がチャンクをまたいでいても全部書きかえ、入�
   });
   assert.equal(updated.s, "cancelled");
   assert.deepEqual(writes.sort(), ["p_0", "p_2"]);
+  assert.equal(reads.length, 1); // 3 チャンクを 1 回で読む
   assert.equal(JSON.parse(store.get("p_2"))[0].s, "cancelled");
   assert.equal(JSON.parse(store.get("p_0"))[1].s, "ok");
 });
@@ -80,7 +85,7 @@ test("3 つの一覧は最初のページで読んだチャンクの数を使う
     "extensions/stock-transfer-loss/src/screens/loss/LossHistoryList.jsx",
     "extensions/stock-transfer-order/src/screens/order/OrderHistoryList.jsx",
   ]) {
-    const src = readFileSync(f, "utf8");
+    const src = readFileSync(new URL(`../${f}`, import.meta.url), "utf8");
     assert.equal((src.match(/setLoadedChunkCount\(result\?\.loadedChunks \?\? 1\)/g) ?? []).length, 2, f);
     assert.doesNotMatch(src, /setLoadedChunkCount\(1\)/, f);
   }

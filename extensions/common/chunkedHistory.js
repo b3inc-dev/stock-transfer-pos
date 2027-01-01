@@ -44,7 +44,7 @@ function parseChunk(raw) {
  * 一覧の最初のページ（#226 見直し P2）。
  * 先頭のチャンクは、いっぱいになって新しいチャンクが足された直後だと 1〜数件しかない。
  * 先頭が表示件数より少なくチャンクが 2 つ以上あるときは、2 番目のチャンクもつないで返す。
- * 2 番目は切らずに全部返す（次のページは 3 番目から読むので、切ると抜けが出る）。
+ * どちらのチャンクも切らずに全部返す（次のページは次のチャンクから読むので、切ると抜けが出る）。
  * 返す loadedChunks を、一覧は「読んだチャンクの数」にする。
  */
 export function buildHistoryFirstPage(chunk0, chunk1, limit, chunkCount) {
@@ -54,7 +54,9 @@ export function buildHistoryFirstPage(chunk0, chunk1, limit, chunkCount) {
   if (first.length < lim && count >= 2 && Array.isArray(chunk1)) {
     return { entries: first.concat(chunk1), hasMore: count > 2, chunkCount: count, loadedChunks: 2 };
   }
-  return { entries: first.slice(0, lim), hasMore: first.length > lim || count > 1, chunkCount: count, loadedChunks: 1 };
+  // 先頭のチャンクも切らない（1/1 見直し P3①）。表示件数を目次の chunkSize より小さくしたとき、
+  // 切った残りは次のページ（2 番目のチャンクから）にも出ず、一覧から抜けていた。
+  return { entries: first, hasMore: count > 1, chunkCount: count, loadedChunks: 1 };
 }
 
 /** 最初のページ用の問い合わせの alias（chunk0・chunk1）。チャンクが 1 つなら chunk1 は読まない */
@@ -150,9 +152,21 @@ export async function appendHistoryEntry(opts) {
   return { entry: saved, added: true };
 }
 
+/** 取り消しで、全部のチャンクを探すときに 1 回で読むチャンクの数 */
+export const UPDATE_SCAN_CHUNKS_PER_QUERY = 10;
+
+async function readChunksBatch(graphql, ns, keys) {
+  const fields = keys.map((k, j) => `c${j}: metafield(namespace: "${ns}", key: "${k}") { value }`).join(" ");
+  const d = await graphql(`query HistoryChunks { currentAppInstallation { id ${fields} } }`);
+  const inst = d?.currentAppInstallation ?? {};
+  return { ownerId: inst.id ?? null, chunks: keys.map((key, j) => ({ key, entries: parseChunk(inst[`c${j}`]?.value) })) };
+}
+
 /**
  * ID の記録を書きかえる。同じ ID がチャンクをまたいで 2 つ以上あっても全部書きかえる（#226 見直し P3①）。
- * 書き直すのは、その ID が入っていたチャンクだけ。見つからなければ null。最初に見つかった分を返す。
+ * 全部のチャンクを 10 個ずつ 1 回の問い合わせで読む（ロスは約 28 チャンクで 3 回。1 つずつ読むと遅い）。
+ * 書き直すのは、その ID が入っていたチャンクだけで、1 回の metafieldsSet にまとめる。
+ * 見つからなければ null。最初に見つかった分を返す。
  * opts: { graphql, ns, chunkPrefix, readManifest, id, patch(entry) }
  */
 export async function updateHistoryEntryById(opts) {
@@ -161,21 +175,32 @@ export async function updateHistoryEntryById(opts) {
   if (!id) return null;
   const manifest = await readManifest();
   if (!manifest) return null;
+  const keys = Array.from({ length: manifest.chunkCount }, (_, i) => historyChunkKeyAt(chunkPrefix, manifest, i));
   let firstUpdated = null;
-  for (let i = 0; i < manifest.chunkCount; i++) {
-    const key = historyChunkKeyAt(chunkPrefix, manifest, i);
-    const { ownerId, entries } = await readChunk(graphql, ns, key);
-    let changed = false;
-    const next = entries.map((e) => {
-      if (String(e?.id ?? "").trim() !== id) return e;
-      changed = true;
-      const updated = patch(e);
-      if (firstUpdated == null) firstUpdated = updated;
-      return updated;
-    });
-    if (!changed) continue;
-    if (!ownerId) throw new Error("currentAppInstallation.id が取得できません");
-    await setMetafields(graphql, [{ ownerId, namespace: ns, key, type: "json", value: JSON.stringify(next) }]);
+  let ownerId = null;
+  const writes = [];
+  for (let start = 0; start < keys.length; start += UPDATE_SCAN_CHUNKS_PER_QUERY) {
+    const batch = await readChunksBatch(graphql, ns, keys.slice(start, start + UPDATE_SCAN_CHUNKS_PER_QUERY));
+    ownerId = ownerId ?? batch.ownerId;
+    for (const { key, entries } of batch.chunks) {
+      let changed = false;
+      const next = entries.map((e) => {
+        if (String(e?.id ?? "").trim() !== id) return e;
+        changed = true;
+        const updated = patch(e);
+        if (firstUpdated == null) firstUpdated = updated;
+        return updated;
+      });
+      if (changed) writes.push({ key, next });
+    }
+  }
+  if (writes.length === 0) return null;
+  if (!ownerId) throw new Error("currentAppInstallation.id が取得できません");
+  for (let off = 0; off < writes.length; off += 25) {
+    await setMetafields(
+      graphql,
+      writes.slice(off, off + 25).map(({ key, next }) => ({ ownerId, namespace: ns, key, type: "json", value: JSON.stringify(next) }))
+    );
   }
   return firstUpdated;
 }
