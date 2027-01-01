@@ -152,7 +152,9 @@ export async function appendHistoryEntry(opts) {
   return { entry: saved, added: true };
 }
 
-/** 取り消しで、全部のチャンクを探すときに 1 回で読むチャンクの数 */
+/** 取り消しで探すとき、1 回目に読むチャンクの数（ふだんの取り消しは新しい記録なので先頭の 2 つで見つかる） */
+export const UPDATE_SCAN_FIRST_BATCH = 2;
+/** 2 回目からの 1 回で読むチャンクの数 */
 export const UPDATE_SCAN_CHUNKS_PER_QUERY = 10;
 
 async function readChunksBatch(graphql, ns, keys) {
@@ -163,9 +165,12 @@ async function readChunksBatch(graphql, ns, keys) {
 }
 
 /**
- * ID の記録を書きかえる。同じ ID がチャンクをまたいで 2 つ以上あっても全部書きかえる（#226 見直し P3①）。
- * 全部のチャンクを 10 個ずつ 1 回の問い合わせで読む（ロスは約 28 チャンクで 3 回。1 つずつ読むと遅い）。
- * 書き直すのは、その ID が入っていたチャンクだけで、1 回の metafieldsSet にまとめる。
+ * ID の記録を書きかえる。同じ ID がチャンクをまたいで 2 つあっても全部書きかえる（#226 見直し P3①）。
+ * - 先頭の 2 チャンク → 10 チャンクずつ、の順に 1 回の問い合わせで読む（1 つずつ読むと遅い）。
+ * - 見つかったチャンクは、そのバッチを読んだらすぐ書く。全部を読み終えてから書くと、その間に
+ *   別の端末が先頭へ足した記録を古い中身で書き戻して消しうる（#230 見直し P2）。
+ * - 見つかったら読むのをやめる。同じ ID が 2 つになるのは隣のチャンクだけなので、
+ *   バッチの最後のチャンクで見つかったときだけ、次のチャンクを 1 つ読む。
  * 見つからなければ null。最初に見つかった分を返す。
  * opts: { graphql, ns, chunkPrefix, readManifest, id, patch(entry) }
  */
@@ -177,12 +182,13 @@ export async function updateHistoryEntryById(opts) {
   if (!manifest) return null;
   const keys = Array.from({ length: manifest.chunkCount }, (_, i) => historyChunkKeyAt(chunkPrefix, manifest, i));
   let firstUpdated = null;
-  let ownerId = null;
-  const writes = [];
-  for (let start = 0; start < keys.length; start += UPDATE_SCAN_CHUNKS_PER_QUERY) {
-    const batch = await readChunksBatch(graphql, ns, keys.slice(start, start + UPDATE_SCAN_CHUNKS_PER_QUERY));
-    ownerId = ownerId ?? batch.ownerId;
-    for (const { key, entries } of batch.chunks) {
+  let start = 0;
+  let size = UPDATE_SCAN_FIRST_BATCH;
+  while (start < keys.length) {
+    const batch = await readChunksBatch(graphql, ns, keys.slice(start, start + size));
+    const writes = [];
+    let foundInLast = false;
+    batch.chunks.forEach(({ key, entries }, j) => {
       let changed = false;
       const next = entries.map((e) => {
         if (String(e?.id ?? "").trim() !== id) return e;
@@ -191,16 +197,25 @@ export async function updateHistoryEntryById(opts) {
         if (firstUpdated == null) firstUpdated = updated;
         return updated;
       });
-      if (changed) writes.push({ key, next });
+      if (changed) {
+        writes.push({ key, next });
+        if (j === batch.chunks.length - 1) foundInLast = true;
+      }
+    });
+    if (writes.length > 0) {
+      if (!batch.ownerId) throw new Error("currentAppInstallation.id が取得できません");
+      await setMetafields(
+        graphql,
+        writes.map(({ key, next }) => ({ ownerId: batch.ownerId, namespace: ns, key, type: "json", value: JSON.stringify(next) }))
+      );
     }
-  }
-  if (writes.length === 0) return null;
-  if (!ownerId) throw new Error("currentAppInstallation.id が取得できません");
-  for (let off = 0; off < writes.length; off += 25) {
-    await setMetafields(
-      graphql,
-      writes.slice(off, off + 25).map(({ key, next }) => ({ ownerId, namespace: ns, key, type: "json", value: JSON.stringify(next) }))
-    );
+    start += batch.chunks.length;
+    if (firstUpdated != null) {
+      if (!foundInLast) break;
+      size = 1;
+    } else {
+      size = UPDATE_SCAN_CHUNKS_PER_QUERY;
+    }
   }
   return firstUpdated;
 }

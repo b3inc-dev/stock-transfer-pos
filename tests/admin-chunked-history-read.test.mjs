@@ -74,7 +74,7 @@ test("同じ ID は新しい方だけ残す・ID の無い行は残す", () => {
 
 test("管理画面のロス・調整は共通の読み方を使い、v2 のときは v1 に書き戻さない", () => {
   for (const f of ["app/routes/app.loss.tsx", "app/routes/app.adjustment.tsx"]) {
-    const src = readFileSync(f, "utf8");
+    const src = readFileSync(new URL(`../${f}`, import.meta.url), "utf8");
     assert.equal((src.match(/readChunkedHistory</g) ?? []).length, 2, f);
     assert.match(src, /needsUpdate && history\.source === "v1"/, f);
     assert.doesNotMatch(src, /key: "\$\{(LOSS|ADJUSTMENT)_KEY\}"/, f);

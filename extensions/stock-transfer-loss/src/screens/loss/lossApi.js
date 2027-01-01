@@ -776,7 +776,7 @@ export async function addLossEntry(entry) {
  * patch は記録を受けて新しい記録を返す関数。
  */
 export async function updateLossEntryById(entryId, patch) {
-  // 調整・発注と同じ部品（同じ ID は全部のチャンクで書きかえる・10 チャンクずつ読む。1/1 見直し P3②）
+  // 調整・発注と同じ部品（先頭 2 つ→10 個ずつ読み、見つかったらその場で書いて止める。1/1 見直し P3②・#230 P2）
   return updateHistoryEntryById({ graphql, ns: LOSS_NS, chunkPrefix: LOSS_V2_CHUNK_PREFIX, readManifest: readLossManifest, id: entryId, patch });
 }
 
