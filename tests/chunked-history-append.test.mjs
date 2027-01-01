@@ -68,7 +68,10 @@ test("調整：先頭がいっぱいなら新しいキーを目次の先頭に�
   assert.deepEqual((await adj.readAdjustmentEntriesPage(0)).entries.map((e) => e.id), ["a1"]);
   assert.equal((await adj.readAdjustmentEntriesPage(1)).entries[0].id, "e200");
   const first = await adj.readAdjustmentEntriesFirstPage();
-  assert.deepEqual(first.entries.map((e) => e.id), ["a1"]);
+  // 先頭が 1 件だけなので 2 番目のチャンクもつなぐ（#226 見直し P2）
+  assert.equal(first.entries.length, 101);
+  assert.deepEqual(first.entries.slice(0, 3).map((e) => e.id), ["a1", "e200", "e199"]);
+  assert.equal(first.loadedChunks, 2);
   assert.equal((await adj.readAdjustmentEntryById("e3")).id, "e3");
   calls = [];
   const u = await adj.updateAdjustmentEntryById("e3", (e) => ({ ...e, status: "cancelled" }));

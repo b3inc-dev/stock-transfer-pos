@@ -1,4 +1,4 @@
-import { appendHistoryEntry, historyChunkKeyAt, normalizeHistoryManifest, updateHistoryEntryById } from "../../../../common/chunkedHistory.js";
+import { appendHistoryEntry, historyChunkKeyAt, normalizeHistoryManifest, updateHistoryEntryById, buildHistoryFirstPage, historyFirstPageFields, parseHistoryChunkValue } from "../../../../common/chunkedHistory.js";
 import {
   isFreshVariantCacheEntry,
   registerVariantCacheForgetter,
@@ -538,20 +538,17 @@ export async function readAdjustmentEntriesFirstPage() {
     manifest = await readAdjustmentManifest();
   }
   if (!manifest || manifest.chunkCount === 0) return { entries: [], hasMore: false, chunkCount: 0 };
-  const chunkKey0 = historyChunkKeyAt(ADJUSTMENT_V2_CHUNK_PREFIX, manifest, 0);
-  const gql = `#graphql query AdjFirstPage { currentAppInstallation { meta: metafield(namespace: "${ADJUSTMENT_NS}", key: "${ADJUSTMENT_V2_META_KEY}") { value } chunk0: metafield(namespace: "${ADJUSTMENT_NS}", key: "${chunkKey0}") { value } } }`;
+  const fields = historyFirstPageFields(ADJUSTMENT_NS, ADJUSTMENT_V2_CHUNK_PREFIX, manifest);
+  const gql = `#graphql query AdjFirstPage { currentAppInstallation { ${fields} } }`;
   const data = await graphql(gql);
-  const chunkRaw = data?.currentAppInstallation?.chunk0?.value ?? "[]";
-  try {
-    const list = JSON.parse(chunkRaw);
-    const fullList = Array.isArray(list) ? list : [];
-    const limit = await getAdjustmentInitialDisplayLimit();
-    const entries = fullList.slice(0, limit);
-    const hasMore = fullList.length > limit || manifest.chunkCount > 1;
-    return { entries, hasMore, chunkCount: manifest.chunkCount };
-  } catch {
-    return { entries: [], hasMore: false, chunkCount: manifest.chunkCount };
-  }
+  const inst = data?.currentAppInstallation ?? {};
+  const limit = await getAdjustmentInitialDisplayLimit();
+  return buildHistoryFirstPage(
+    parseHistoryChunkValue(inst.chunk0?.value),
+    manifest.chunkCount >= 2 ? parseHistoryChunkValue(inst.chunk1?.value) : null,
+    limit,
+    manifest.chunkCount
+  );
 }
 
 /** 指定IDのエントリを1件取得（一覧タップ後の詳細用） */

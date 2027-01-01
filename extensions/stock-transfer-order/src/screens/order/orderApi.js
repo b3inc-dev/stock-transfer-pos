@@ -1,4 +1,4 @@
-import { appendHistoryEntry, historyChunkKeyAt, normalizeHistoryManifest, updateHistoryEntryById } from "../../../../common/chunkedHistory.js";
+import { appendHistoryEntry, buildHistoryFirstPage, historyChunkKeyAt, historyFirstPageFields, normalizeHistoryManifest, parseHistoryChunkValue, updateHistoryEntryById } from "../../../../common/chunkedHistory.js";
 import {
   isFreshVariantCacheEntry,
   registerVariantCacheForgetter,
@@ -724,30 +724,22 @@ export async function readOrderEntriesFirstPage() {
   if (!manifest || manifest.chunkCount === 0) {
     return { entries: [], hasMore: false, chunkCount: 0 };
   }
-  const chunkKey0 = historyChunkKeyAt(ORDER_V2_CHUNK_PREFIX, manifest, 0);
+  const fields = historyFirstPageFields(ORDER_NS, ORDER_V2_CHUNK_PREFIX, manifest);
   const gql = `#graphql
     query OrderFirstPage {
       currentAppInstallation {
-        meta: metafield(namespace: "${ORDER_NS}", key: "${ORDER_V2_META_KEY}") { value }
-        chunk0: metafield(namespace: "${ORDER_NS}", key: "${chunkKey0}") { value }
+        ${fields}
       }
     }`;
   const data = await graphql(gql);
-  const chunkRaw = data?.currentAppInstallation?.chunk0?.value ?? "[]";
-  try {
-    const entries = JSON.parse(chunkRaw);
-    const fullList = Array.isArray(entries) ? entries : [];
-    const limit = await getOrderInitialDisplayLimit();
-    const list = fullList.slice(0, limit);
-    const hasMore = fullList.length > limit || manifest.chunkCount > 1;
-    return {
-      entries: list,
-      hasMore,
-      chunkCount: manifest.chunkCount,
-    };
-  } catch {
-    return { entries: [], hasMore: false, chunkCount: manifest.chunkCount };
-  }
+  const inst = data?.currentAppInstallation ?? {};
+  const limit = await getOrderInitialDisplayLimit();
+  return buildHistoryFirstPage(
+    parseHistoryChunkValue(inst.chunk0?.value),
+    manifest.chunkCount >= 2 ? parseHistoryChunkValue(inst.chunk1?.value) : null,
+    limit,
+    manifest.chunkCount
+  );
 }
 
 /** 指定IDのエントリを1件取得（一覧タップ後の詳細用） */

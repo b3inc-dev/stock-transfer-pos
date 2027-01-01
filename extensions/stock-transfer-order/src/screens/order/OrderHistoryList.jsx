@@ -242,7 +242,7 @@ export function OrderHistoryList({
       raw.forEach((e) => fullEntriesByIdRef.current.set(e.id, e));
       setEntries(raw.map(stripEntryForList));
       setChunkCount(result.chunkCount ?? 0);
-      setLoadedChunkCount(1);
+      setLoadedChunkCount(result?.loadedChunks ?? 1);
     } catch (e) {
       setHistoryError(String(e?.message ?? e));
       setEntries([]);
@@ -358,7 +358,7 @@ export function OrderHistoryList({
         fullEntriesByIdRef.current = new Map(raw.map((e) => [e.id, e]));
         setEntries(raw.map(stripEntryForList));
         setChunkCount(result.chunkCount ?? 0);
-        setLoadedChunkCount(1);
+        setLoadedChunkCount(result?.loadedChunks ?? 1);
         setDetailId("");
         setDetailEntry(null);
         toast("発注をキャンセルしました（在庫は変わりません）");

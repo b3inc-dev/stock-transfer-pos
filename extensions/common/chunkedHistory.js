@@ -40,6 +40,38 @@ function parseChunk(raw) {
   }
 }
 
+/**
+ * 一覧の最初のページ（#226 見直し P2）。
+ * 先頭のチャンクは、いっぱいになって新しいチャンクが足された直後だと 1〜数件しかない。
+ * 先頭が表示件数より少なくチャンクが 2 つ以上あるときは、2 番目のチャンクもつないで返す。
+ * 2 番目は切らずに全部返す（次のページは 3 番目から読むので、切ると抜けが出る）。
+ * 返す loadedChunks を、一覧は「読んだチャンクの数」にする。
+ */
+export function buildHistoryFirstPage(chunk0, chunk1, limit, chunkCount) {
+  const first = Array.isArray(chunk0) ? chunk0 : [];
+  const count = Math.max(0, Math.floor(Number(chunkCount) || 0));
+  const lim = Math.max(1, Math.floor(Number(limit) || 1));
+  if (first.length < lim && count >= 2 && Array.isArray(chunk1)) {
+    return { entries: first.concat(chunk1), hasMore: count > 2, chunkCount: count, loadedChunks: 2 };
+  }
+  return { entries: first.slice(0, lim), hasMore: first.length > lim || count > 1, chunkCount: count, loadedChunks: 1 };
+}
+
+/** 最初のページ用の問い合わせの alias（chunk0・chunk1）。チャンクが 1 つなら chunk1 は読まない */
+export function historyFirstPageFields(ns, chunkPrefix, manifest) {
+  const k0 = historyChunkKeyAt(chunkPrefix, manifest, 0);
+  let f = `chunk0: metafield(namespace: "${ns}", key: "${k0}") { value }`;
+  if ((manifest?.chunkCount ?? 0) >= 2) {
+    const k1 = historyChunkKeyAt(chunkPrefix, manifest, 1);
+    f += ` chunk1: metafield(namespace: "${ns}", key: "${k1}") { value }`;
+  }
+  return f;
+}
+
+export function parseHistoryChunkValue(raw) {
+  return parseChunk(raw);
+}
+
 function chunkQuery(ns) {
   return `query HistoryChunk($key: String!) { currentAppInstallation { id metafield(namespace: "${ns}", key: $key) { value } } }`;
 }
@@ -119,7 +151,8 @@ export async function appendHistoryEntry(opts) {
 }
 
 /**
- * ID の記録を書きかえる。その記録が入っているチャンク 1 つだけを書き直す。見つからなければ null。
+ * ID の記録を書きかえる。同じ ID がチャンクをまたいで 2 つ以上あっても全部書きかえる（#226 見直し P3①）。
+ * 書き直すのは、その ID が入っていたチャンクだけ。見つからなければ null。最初に見つかった分を返す。
  * opts: { graphql, ns, chunkPrefix, readManifest, id, patch(entry) }
  */
 export async function updateHistoryEntryById(opts) {
@@ -128,17 +161,21 @@ export async function updateHistoryEntryById(opts) {
   if (!id) return null;
   const manifest = await readManifest();
   if (!manifest) return null;
+  let firstUpdated = null;
   for (let i = 0; i < manifest.chunkCount; i++) {
     const key = historyChunkKeyAt(chunkPrefix, manifest, i);
     const { ownerId, entries } = await readChunk(graphql, ns, key);
-    const idx = entries.findIndex((e) => String(e?.id ?? "").trim() === id);
-    if (idx < 0) continue;
+    let changed = false;
+    const next = entries.map((e) => {
+      if (String(e?.id ?? "").trim() !== id) return e;
+      changed = true;
+      const updated = patch(e);
+      if (firstUpdated == null) firstUpdated = updated;
+      return updated;
+    });
+    if (!changed) continue;
     if (!ownerId) throw new Error("currentAppInstallation.id が取得できません");
-    const updated = patch(entries[idx]);
-    const next = entries.slice();
-    next[idx] = updated;
     await setMetafields(graphql, [{ ownerId, namespace: ns, key, type: "json", value: JSON.stringify(next) }]);
-    return updated;
   }
-  return null;
+  return firstUpdated;
 }
