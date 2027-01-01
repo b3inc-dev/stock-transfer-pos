@@ -77,17 +77,37 @@ export function parseHistoryChunkValue(raw) {
 function chunkQuery(ns) {
   return `query HistoryChunk($key: String!) { currentAppInstallation { id metafield(namespace: "${ns}", key: $key) { value } } }`;
 }
-const SET_MUTATION = `mutation SetHistoryPart($metafields: [MetafieldsSetInput!]!) { metafieldsSet(metafields: $metafields) { metafields { id } userErrors { field message } } }`;
+const SET_MUTATION = `mutation SetHistoryPart($metafields: [MetafieldsSetInput!]!) { metafieldsSet(metafields: $metafields) { metafields { id } userErrors { field message code } } }`;
 
 async function readChunk(graphql, ns, key) {
   const d = await graphql(chunkQuery(ns), { key });
   return { ownerId: d?.currentAppInstallation?.id ?? null, entries: parseChunk(d?.currentAppInstallation?.metafield?.value) };
 }
 
+/** 読んでから書くまでに、ほかの端末が同じ目次・チャンクを書きかえた（compareDigest が合わない） */
+export class HistoryStaleError extends Error {
+  constructor(message) {
+    super(message || "履歴がほかの端末で書きかえられました");
+    this.name = "HistoryStaleError";
+  }
+}
+
 async function setMetafields(graphql, metafields) {
   const res = await graphql(SET_MUTATION, { metafields });
   const errs = res?.metafieldsSet?.userErrors ?? [];
-  if (errs.length) throw new Error(errs.map((e) => e.message).join(" / "));
+  if (errs.length) {
+    const msg = errs.map((e) => e.message).join(" / ");
+    if (errs.some((e) => e?.code === "STALE_OBJECT")) throw new HistoryStaleError(msg);
+    throw new Error(msg);
+  }
+}
+
+/** ぶつかったとき（STALE_OBJECT）に読み直してやり直す回数 */
+export const HISTORY_STALE_RETRIES = 3;
+
+/** 書く行に compareDigest を付ける（読んだときにあったものだけ。無いキーは付けない） */
+function withDigest(input, digest) {
+  return typeof digest === "string" && digest ? { ...input, compareDigest: digest } : input;
 }
 
 async function countWithoutTotal(graphql, ns, chunkPrefix, manifest, newest) {
@@ -110,6 +130,17 @@ async function countWithoutTotal(graphql, ns, chunkPrefix, manifest, newest) {
  * nameFor は全部の件数を受けて、記録に足す項目（例: { adjustmentName: "#A0001" }）を返す。
  */
 export async function appendHistoryEntry(opts) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await appendHistoryEntryOnce(opts);
+    } catch (e) {
+      if (e instanceof HistoryStaleError && attempt < HISTORY_STALE_RETRIES) continue;
+      throw e;
+    }
+  }
+}
+
+async function appendHistoryEntryOnce(opts) {
   const { graphql, ns, metaKey, chunkPrefix, readManifest, migrate, entry, nameFor } = opts;
   const id = String(entry?.id ?? "").trim();
   let manifest = await readManifest();
@@ -122,8 +153,23 @@ export async function appendHistoryEntry(opts) {
   const chunkCount = manifest.chunkCount;
   const order = Array.from({ length: chunkCount }, (_, i) => (manifest.order ? manifest.order[i] : i));
   const newestKey = chunkCount > 0 ? historyChunkKeyAt(chunkPrefix, manifest, 0) : `${chunkPrefix}0`;
-  const { ownerId, entries: newest } = await readChunk(graphql, ns, newestKey);
+  // 目次といちばん新しいチャンクを、書きかえの印（compareDigest）と一緒に 1 回で読む（#230 見直し P3①）。
+  // 書くときにこの印を渡すので、その間にほかの端末が足した・取り消したときは書かずに STALE_OBJECT → 読み直す。
+  const head = await graphql(
+    `query HistoryAppendHead { currentAppInstallation { id meta: metafield(namespace: "${ns}", key: "${metaKey}") { value compareDigest } chunk: metafield(namespace: "${ns}", key: "${newestKey}") { value compareDigest } } }`
+  );
+  const inst = head?.currentAppInstallation ?? {};
+  const ownerId = inst.id ?? null;
   if (!ownerId) throw new Error("currentAppInstallation.id が取得できません");
+  let freshManifest = null;
+  try {
+    freshManifest = normalizeHistoryManifest(JSON.parse(inst.meta?.value ?? "null"));
+  } catch {
+    freshManifest = null;
+  }
+  // readManifest のあとで目次が変わっていたら、最初から読み直す
+  if (JSON.stringify(freshManifest) !== JSON.stringify(normalizeHistoryManifest(manifest))) throw new HistoryStaleError();
+  const newest = parseChunk(inst.chunk?.value);
   if (id) {
     const already = newest.find((e) => String(e?.id ?? "").trim() === id);
     if (already) return { entry: already, added: false };
@@ -135,19 +181,22 @@ export async function appendHistoryEntry(opts) {
   let nextManifest;
   let chunkKey;
   let chunkValue;
+  let chunkDigest = null;
   if (chunkCount > 0 && newest.length < chunkSize) {
     nextManifest = { chunkSize, chunkCount, order, totalCount: total + 1 };
     chunkKey = newestKey;
     chunkValue = [saved, ...newest];
+    chunkDigest = inst.chunk?.compareDigest ?? null;
   } else {
     const nextNo = order.length ? Math.max(...order) + 1 : 0;
     nextManifest = { chunkSize, chunkCount: chunkCount + 1, order: [nextNo, ...order], totalCount: total + 1 };
     chunkKey = `${chunkPrefix}${nextNo}`;
     chunkValue = [saved];
   }
+  // チャンクと目次を 1 回で書く。目次の印が合わなければ、どちらも書かれない（新しいキーの取り合いもここで止まる）
   await setMetafields(graphql, [
-    { ownerId, namespace: ns, key: chunkKey, type: "json", value: JSON.stringify(chunkValue) },
-    { ownerId, namespace: ns, key: metaKey, type: "json", value: JSON.stringify(nextManifest) },
+    withDigest({ ownerId, namespace: ns, key: chunkKey, type: "json", value: JSON.stringify(chunkValue) }, chunkDigest),
+    withDigest({ ownerId, namespace: ns, key: metaKey, type: "json", value: JSON.stringify(nextManifest) }, inst.meta?.compareDigest),
   ]);
   return { entry: saved, added: true };
 }
@@ -158,10 +207,13 @@ export const UPDATE_SCAN_FIRST_BATCH = 2;
 export const UPDATE_SCAN_CHUNKS_PER_QUERY = 10;
 
 async function readChunksBatch(graphql, ns, keys) {
-  const fields = keys.map((k, j) => `c${j}: metafield(namespace: "${ns}", key: "${k}") { value }`).join(" ");
+  const fields = keys.map((k, j) => `c${j}: metafield(namespace: "${ns}", key: "${k}") { value compareDigest }`).join(" ");
   const d = await graphql(`query HistoryChunks { currentAppInstallation { id ${fields} } }`);
   const inst = d?.currentAppInstallation ?? {};
-  return { ownerId: inst.id ?? null, chunks: keys.map((key, j) => ({ key, entries: parseChunk(inst[`c${j}`]?.value) })) };
+  return {
+    ownerId: inst.id ?? null,
+    chunks: keys.map((key, j) => ({ key, entries: parseChunk(inst[`c${j}`]?.value), digest: inst[`c${j}`]?.compareDigest ?? null })),
+  };
 }
 
 /**
@@ -169,12 +221,26 @@ async function readChunksBatch(graphql, ns, keys) {
  * - 先頭の 2 チャンク → 10 チャンクずつ、の順に 1 回の問い合わせで読む（1 つずつ読むと遅い）。
  * - 見つかったチャンクは、そのバッチを読んだらすぐ書く。全部を読み終えてから書くと、その間に
  *   別の端末が先頭へ足した記録を古い中身で書き戻して消しうる（#230 見直し P2）。
- * - 見つかったら読むのをやめる。同じ ID が 2 つになるのは隣のチャンクだけなので、
+ * - 見つかったら読むのをやめる。同じ ID が 2 つになるのは隣のチャンクだけと見ている（推測：押し直しは
+ *   先頭のチャンクにしか足さないので、2 つ目ができるのは先頭がいっぱいになって次のチャンクができたときだけ）。そこで
  *   バッチの最後のチャンクで見つかったときだけ、次のチャンクを 1 つ読む。
  * 見つからなければ null。最初に見つかった分を返す。
  * opts: { graphql, ns, chunkPrefix, readManifest, id, patch(entry) }
  */
 export async function updateHistoryEntryById(opts) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await updateHistoryEntryByIdOnce(opts);
+    } catch (e) {
+      // 読んでから書くまでに、ほかの端末が同じチャンクに足した（STALE_OBJECT）→ 読み直してやり直す。
+      // すでに書けたチャンクは、読み直すと取り消し済みで見つかり、patch をもう一度かけるだけ（同じ結果）。
+      if (e instanceof HistoryStaleError && attempt < HISTORY_STALE_RETRIES) continue;
+      throw e;
+    }
+  }
+}
+
+async function updateHistoryEntryByIdOnce(opts) {
   const { graphql, ns, chunkPrefix, readManifest, patch } = opts;
   const id = String(opts.id ?? "").trim();
   if (!id) return null;
@@ -188,7 +254,7 @@ export async function updateHistoryEntryById(opts) {
     const batch = await readChunksBatch(graphql, ns, keys.slice(start, start + size));
     const writes = [];
     let foundInLast = false;
-    batch.chunks.forEach(({ key, entries }, j) => {
+    batch.chunks.forEach(({ key, entries, digest }, j) => {
       let changed = false;
       const next = entries.map((e) => {
         if (String(e?.id ?? "").trim() !== id) return e;
@@ -198,7 +264,7 @@ export async function updateHistoryEntryById(opts) {
         return updated;
       });
       if (changed) {
-        writes.push({ key, next });
+        writes.push({ key, next, digest });
         if (j === batch.chunks.length - 1) foundInLast = true;
       }
     });
@@ -206,7 +272,9 @@ export async function updateHistoryEntryById(opts) {
       if (!batch.ownerId) throw new Error("currentAppInstallation.id が取得できません");
       await setMetafields(
         graphql,
-        writes.map(({ key, next }) => ({ ownerId: batch.ownerId, namespace: ns, key, type: "json", value: JSON.stringify(next) }))
+        writes.map(({ key, next, digest }) =>
+          withDigest({ ownerId: batch.ownerId, namespace: ns, key, type: "json", value: JSON.stringify(next) }, digest)
+        )
       );
     }
     start += batch.chunks.length;

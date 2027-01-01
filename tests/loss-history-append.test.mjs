@@ -71,8 +71,11 @@ test("先頭のチャンクに空きがあればそこに足す。読むのは�
   const { entry } = await api.addLossEntry({ id: "new2" });
   assert.equal(entry.lossName, "#L0252");
   assert.deepEqual(writes().sort(), ["loss_entries_v2_3", "loss_entries_v2_meta"]);
-  const readKeys = calls.filter((c) => !/metafieldsSet/.test(c.query)).map((c) => c.variables?.key ?? "meta");
-  assert.deepEqual(readKeys, ["meta", "loss_entries_v2_3"]);
+  // 読むのは目次（readManifest）と、目次＋先頭のチャンクを印（compareDigest）つきで 1 回の 2 回だけ
+  const reads = calls.filter((c) => !/metafieldsSet/.test(c.query));
+  assert.equal(reads.length, 2);
+  assert.match(reads[1].query, /key: "loss_entries_v2_meta"\) \{ value compareDigest \}/);
+  assert.match(reads[1].query, /key: "loss_entries_v2_3"\) \{ value compareDigest \}/);
   const first = await api.readLossEntriesFirstPage();
   // 先頭が 2 件だけなので 2 番目のチャンクもつなぐ（#226 見直し P2）
   assert.deepEqual(first.entries.slice(0, 3).map((e) => e.id), ["new2", "new1", "e250"]);
