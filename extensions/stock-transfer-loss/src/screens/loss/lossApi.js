@@ -4,7 +4,7 @@ import {
   removeInventoryItemsFromCacheMap,
 } from "../../../../common/variantCacheFreshness.js";
 import { buildVariantSearchQuery } from "../../../../common/variantSearch.js";
-import { buildHistoryFirstPage, historyFirstPageFields, parseHistoryChunkValue } from "../../../../common/chunkedHistory.js";
+import { buildHistoryFirstPage, historyFirstPageFields, parseHistoryChunkValue, updateHistoryEntryById } from "../../../../common/chunkedHistory.js";
 const LOSS_NS = "stock_transfer_pos";
 const LOSS_KEY = "loss_entries_v1";
 const SHOPIFY = globalThis?.shopify ?? {};
@@ -776,23 +776,8 @@ export async function addLossEntry(entry) {
  * patch は記録を受けて新しい記録を返す関数。
  */
 export async function updateLossEntryById(entryId, patch) {
-  const id = String(entryId ?? "").trim();
-  if (!id) return null;
-  const manifest = await readLossManifest();
-  if (!manifest) return null;
-  for (let i = 0; i < manifest.chunkCount; i++) {
-    const key = lossChunkKeyAt(manifest, i);
-    const { ownerId, entries } = await readLossChunkWithOwner(key);
-    const idx = entries.findIndex((e) => String(e?.id ?? "").trim() === id);
-    if (idx < 0) continue;
-    if (!ownerId) throw new Error("currentAppInstallation.id が取得できません");
-    const updated = patch(entries[idx]);
-    const next = entries.slice();
-    next[idx] = updated;
-    await setLossMetafields([{ ownerId, namespace: LOSS_NS, key, type: "json", value: JSON.stringify(next) }]);
-    return updated;
-  }
-  return null;
+  // 調整・発注と同じ部品（先頭 2 つ→10 個ずつ読み、見つかったらその場で書いて止める。1/1 見直し P3②・#230 P2）
+  return updateHistoryEntryById({ graphql, ns: LOSS_NS, chunkPrefix: LOSS_V2_CHUNK_PREFIX, readManifest: readLossManifest, id: entryId, patch });
 }
 
 export async function fetchLocations() {
