@@ -42,7 +42,13 @@ export async function precheckCountsVersion(
   readVersion: () => Promise<number>
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   if (expectedVersion == null) return { ok: true };
-  const current = await readVersion();
+  let current: number;
+  try {
+    current = await readVersion();
+  } catch (e) {
+    // 版を読めないときは、在庫に触らずに止める（1 とみなさない。stocktake-version.ts）
+    return { ok: false, error: e instanceof Error && e.message ? e.message : "棚卸の記録の版を読めませんでした。在庫と記録は変えていません。" };
+  }
   if (current !== expectedVersion) return { ok: false, error: COUNT_VERSION_CONFLICT_MESSAGE };
   return { ok: true };
 }

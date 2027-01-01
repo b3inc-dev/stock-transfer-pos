@@ -18,6 +18,7 @@ import type { InventoryCountLike, InventoryCountEntryLike, InputLikeEvent } from
 import type { GraphQLUserError } from "../types/graphql-responses";
 import { adminPlanRedirect } from "../utils/plan-gate.server";
 import { COUNT_VERSION_CONFLICT_MESSAGE, precheckCountsVersion, saveCountAfterInventoryWrite } from "../utils/stocktake-save-after-inventory";
+import { parseInventoryCountsVersion, CountVersionReadError, COUNT_VERSION_READ_FAILED_MESSAGE } from "../utils/stocktake-version";
 import { idKey, mergeGroupItemsForWrite } from "../utils/stocktake-group-items-merge";
 import { clearedSavedRow, isConfirmedGroup, itemsOf, mergeSavedRows, planConfirmAll, removeGroups, savedMapOf, savedQuantity, setGroup as setSavedGroup } from "../utils/stocktake-saved-items";
 import { UNENTERED_MODE_FIELD, isUnenteredQuantity, itemsToWriteInventory, normalizeStocktakeItems, readUnenteredMode, resolveStoredUnentered, summarizeUnentered, type UnenteredMode } from "../utils/stocktake-unentered";
@@ -886,7 +887,12 @@ export async function writeInventoryCountsChunked(
       };
     }
   }
-  const currentVersion = await getInventoryCountsVersion(admin, options?.session ?? undefined);
+  let currentVersion: number;
+  try {
+    currentVersion = await getInventoryCountsVersion(admin, options?.session ?? undefined);
+  } catch (e) {
+    return { userErrors: [{ message: e instanceof Error ? e.message : COUNT_VERSION_READ_FAILED_MESSAGE }] };
+  }
   if (expectedVersion != null && currentVersion !== expectedVersion) {
     return {
       userErrors: [{ message: "他の操作でデータが更新されています。画面を再読み込みしてから再度お試しください。" }],
@@ -1903,23 +1909,17 @@ export async function getInventoryCountsVersion(
   admin: { graphql: (q: string, opts?: { variables?: Record<string, unknown> }) => Promise<Response> },
   session?: { shop?: string; accessToken?: string } | null
 ): Promise<number> {
+  // 読めないときは 1 とみなさずに投げる（app/utils/stocktake-version.ts）。呼ぶ側で止める。
   try {
     if (session?.shop && session?.accessToken) {
-      const json = await loaderGraphql(session.shop, session.accessToken, VERSION_QUERY_INTERNAL);
-      const v = (json?.data as { currentAppInstallation?: { metafield?: { value?: string } } })?.currentAppInstallation?.metafield?.value;
-      if (v == null || v === "") return 1;
-      const n = parseInt(String(v).trim(), 10);
-      return Number.isInteger(n) && n >= 1 ? n : 1;
+      return parseInventoryCountsVersion(await loaderGraphql(session.shop, session.accessToken, VERSION_QUERY_INTERNAL));
     }
     const resp = await admin.graphql(VERSION_QUERY_INTERNAL);
-    const json = (await safeJsonFromResponseForLoader(resp, {})) as { data?: { currentAppInstallation?: { metafield?: { value?: string } } } };
-    const v = json?.data?.currentAppInstallation?.metafield?.value;
-    if (v == null || v === "") return 1;
-    const n = parseInt(String(v).trim(), 10);
-    return Number.isInteger(n) && n >= 1 ? n : 1;
+    return parseInventoryCountsVersion(await safeJsonFromResponseForLoader(resp, {}));
   } catch (e) {
     console.warn("[inventory-count] getInventoryCountsVersion failed:", e instanceof Error ? e.message : String(e));
-    return 1;
+    if (e instanceof CountVersionReadError) throw e;
+    throw new CountVersionReadError(e instanceof Error ? e.message : String(e));
   }
 }
 
