@@ -206,6 +206,10 @@ type MetafieldInput = {
 
 class StaleHistoryError extends Error {}
 
+/** 読んだときから、その記録がほかの端末で変わっていた（読み直しても置きかえない） */
+export const HISTORY_CHANGED_MESSAGE = "ほかの端末でこの記録が変わりました。画面を読み込み直してから、もう一度お試しください";
+class ChangedHistoryError extends Error {}
+
 async function setMetafieldsChecked(admin: AdminGraphql, metafields: MetafieldInput[]): Promise<void> {
   for (let off = 0; off < metafields.length; off += 25) {
     const resp = await admin.graphql(
@@ -244,6 +248,7 @@ async function withRetry(run: () => Promise<void>): Promise<WriteResult> {
     } catch (e) {
       if (e instanceof StaleHistoryError && attempt < HISTORY_WRITE_RETRIES) continue;
       if (e instanceof StaleHistoryError) return { error: "ほかの端末の保存と重なり続けて、記録を保存できませんでした" };
+      if (e instanceof ChangedHistoryError) return { error: HISTORY_CHANGED_MESSAGE };
       return { error: e instanceof Error ? e.message : String(e) };
     }
   }
@@ -253,12 +258,16 @@ async function withRetry(run: () => Promise<void>): Promise<WriteResult> {
  * ID ごとに記録を置きかえる（replacements: ID → 新しい記録）。
  * - v2（目次がある）: 全部のチャンクを 10 個ずつ読み、その ID が入っていたチャンクだけを書く（同じ ID は全部）。
  * - v1（目次が無い）: 前と同じく v1 の配列を書く（ID の所だけ置きかえる）。
+ * - expected（ID → 画面が読んだときの記録）を渡すと、書く前に今の記録と比べ、ちがえば書かずに
+ *   HISTORY_CHANGED_MESSAGE を返す。ぶつかって（STALE）読み直したときも同じ（#232 見直し P2：
+ *   POS が取り消した直後の管理画面の承認で、黙って「承認」に戻さない）。
  * 返す error は、保存できなかったときの文（できたら null）。
  */
 export async function replaceChunkedHistoryEntries<T extends { id?: unknown }>(
   admin: AdminGraphql,
   keys: ChunkedHistoryKeys,
   replacements: Record<string, T>,
+  expected?: Record<string, T | undefined>,
 ): Promise<WriteResult> {
   const { namespace, v1Key, metaKey, chunkPrefix } = keys;
   [namespace, v1Key, metaKey].forEach(assertKey);
@@ -269,6 +278,8 @@ export async function replaceChunkedHistoryEntries<T extends { id?: unknown }>(
     const next = list.map((e) => {
       const id = String(e?.id ?? "").trim();
       if (!id || !ids.has(id)) return e;
+      const before = expected?.[id];
+      if (before !== undefined && JSON.stringify(e) !== JSON.stringify(before)) throw new ChangedHistoryError(HISTORY_CHANGED_MESSAGE);
       changed = true;
       return replacements[id];
     });
@@ -357,8 +368,25 @@ export async function addChunkedHistoryEntryFull<T>(
       ]);
       return;
     }
-    const { entries } = await readChunkedHistory<T>(admin, keys);
-    const all = [entry, ...entries];
+    // 全部のチャンクを印つきで読む（書き直すとき、今あるキーには印を付ける。#232 見直し P2：
+    // POS が件数を変えずにチャンクだけ書きかえても、目次の印だけでは気づけない）
+    const oldKeys = historyChunkKeys(manifest, chunkPrefix);
+    oldKeys.forEach(assertKey);
+    const digests = new Map<string, string | undefined>();
+    const oldChunks: T[][] = [];
+    for (let start = 0; start < oldKeys.length; start += CHUNKS_PER_QUERY) {
+      const part = oldKeys.slice(start, start + CHUNKS_PER_QUERY);
+      const fields = part
+        .map((key, j) => `c${j}: metafield(namespace: "${namespace}", key: "${key}") { value compareDigest }`)
+        .join("\n        ");
+      const d = await gqlData(admin, `query HistoryChunksForAdd {\n      currentAppInstallation {\n        ${fields}\n      }\n    }`);
+      const inst = d?.currentAppInstallation ?? {};
+      part.forEach((key, j) => {
+        digests.set(key, digestOf(inst[`c${j}`]));
+        oldChunks.push(parseEntryArray<T>(metafieldValue(inst[`c${j}`])));
+      });
+    }
+    const all = [entry, ...mergeHistoryChunks(oldChunks)];
     const chunkSize = Math.max(1, Math.floor(Number(manifest.chunkSize) || defaultChunkSize));
     const chunks: T[][] = [];
     for (let i = 0; i < all.length; i += chunkSize) chunks.push(all.slice(i, i + chunkSize));
@@ -368,7 +396,9 @@ export async function addChunkedHistoryEntryFull<T>(
         { ownerId, namespace, key: metaKey, type: "json", value: JSON.stringify({ chunkSize, chunkCount: chunks.length, totalCount: all.length }) },
         digestOf(app.meta),
       ),
-      ...chunks.map((chunk, i) => ({ ownerId, namespace, key: `${chunkPrefix}${i}`, type: "json" as const, value: JSON.stringify(chunk) })),
+      ...chunks.map((chunk, i) =>
+        withDigest({ ownerId, namespace, key: `${chunkPrefix}${i}`, type: "json", value: JSON.stringify(chunk) }, digests.get(`${chunkPrefix}${i}`)),
+      ),
     ];
     await setMetafieldsChecked(admin, metafields);
   });

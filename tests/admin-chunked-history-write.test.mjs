@@ -8,6 +8,7 @@ import {
   readChunkedHistory,
   ORDER_HISTORY_KEYS,
   PURCHASE_HISTORY_KEYS,
+  HISTORY_CHANGED_MESSAGE,
 } from "../app/utils/chunked-history.server.ts";
 
 function fakeAdmin(initial) {
@@ -130,4 +131,40 @@ test("仕入の管理画面も v1 を直接読み書きしない（一覧・確�
   assert.equal((src.match(/readChunkedHistory<PurchaseEntry>\(admin, PURCHASE_HISTORY_KEYS\)/g) ?? []).length, 2);
   assert.match(src, /addChunkedHistoryEntryFull<PurchaseEntry>\(admin, PURCHASE_HISTORY_KEYS, newEntry\)/);
   assert.equal((src.match(/const mfError = await savePurchaseEntry\(updated\);/g) ?? []).length, 2);
+});
+
+// #232 見直し P2
+test("仕入予定を足す: POS がチャンクだけを書きかえても（目次はそのまま）、読み直して両方残す", async () => {
+  const f = fakeAdmin({ purchase_entries_v2_meta: { chunkSize: 10, chunkCount: 1 }, purchase_entries_v2_0: [{ id: "p1", status: "pending" }] });
+  f.hooks.beforeSet = (put) => put("purchase_entries_v2_0", JSON.stringify([{ id: "p1", status: "received" }]));
+  assert.equal((await addChunkedHistoryEntryFull(f.admin, PURCHASE_HISTORY_KEYS, { id: "adm" })).error, null);
+  assert.deepEqual(f.read("purchase_entries_v2_0"), [{ id: "adm" }, { id: "p1", status: "received" }]);
+});
+
+test("置きかえ: 読んだときから記録が変わっていたら書かずに文を返す（読み直したときも）", async () => {
+  const asRead = { id: "a", status: "pending" };
+  const f = fakeAdmin({ order_request_entries_v2_meta: { chunkSize: 10, chunkCount: 1 }, order_request_entries_v2_0: [{ id: "a", status: "cancelled" }] });
+  const r = await replaceChunkedHistoryEntries(f.admin, ORDER_HISTORY_KEYS, { a: { id: "a", status: "shipped" } }, { a: asRead });
+  assert.equal(r.error, HISTORY_CHANGED_MESSAGE);
+  assert.deepEqual(f.writes, []);
+
+  // 読んだときは同じ → 書く直前に POS が取り消した（STALE）→ 読み直すと変わっているので、黙って「承認」に戻さない
+  const g = fakeAdmin({ order_request_entries_v2_meta: { chunkSize: 10, chunkCount: 1 }, order_request_entries_v2_0: [asRead] });
+  g.hooks.beforeSet = (put) => put("order_request_entries_v2_0", JSON.stringify([{ id: "a", status: "cancelled" }]));
+  const r2 = await replaceChunkedHistoryEntries(g.admin, ORDER_HISTORY_KEYS, { a: { id: "a", status: "shipped" } }, { a: asRead });
+  assert.equal(r2.error, HISTORY_CHANGED_MESSAGE);
+  assert.deepEqual(g.read("order_request_entries_v2_0"), [{ id: "a", status: "cancelled" }]);
+
+  // 変わっていなければ前と同じく書く
+  const h = fakeAdmin({ order_request_entries_v2_meta: { chunkSize: 10, chunkCount: 1 }, order_request_entries_v2_0: [asRead] });
+  assert.equal((await replaceChunkedHistoryEntries(h.admin, ORDER_HISTORY_KEYS, { a: { id: "a", status: "shipped" } }, { a: asRead })).error, null);
+  assert.equal(h.read("order_request_entries_v2_0")[0].status, "shipped");
+});
+
+test("画面は読んだときの記録を渡して書く（発注・仕入）", async () => {
+  const { readFileSync } = await import("node:fs");
+  for (const [file, keys] of [["app.order.tsx", "ORDER_HISTORY_KEYS"], ["app.purchase.tsx", "PURCHASE_HISTORY_KEYS"]]) {
+    const src = readFileSync(new URL(`../app/routes/${file}`, import.meta.url), "utf8");
+    assert.match(src, new RegExp(`replaceChunkedHistoryEntries\\(admin, ${keys}, \\{ \\[entryId\\]: next \\}, \\{ \\[entryId\\]: asRead \\}\\)`));
+  }
 });

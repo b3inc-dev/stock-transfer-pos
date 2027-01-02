@@ -430,7 +430,9 @@ export async function action({ request }: ActionFunctionArgs) {
     const saveOrderEntry = async (updated: OrderRequestEntry[]): Promise<string | null> => {
       const next = updated.find((e) => e.id === entryId);
       if (!next) return "記録が見つかりません";
-      return (await replaceChunkedHistoryEntries(admin, ORDER_HISTORY_KEYS, { [entryId]: next })).error;
+      // 読んだときの記録と今の記録がちがえば書かない（ほかの端末で変わった。#232 見直し P2）
+      const asRead = entries.find((e) => e.id === entryId);
+      return (await replaceChunkedHistoryEntries(admin, ORDER_HISTORY_KEYS, { [entryId]: next }, { [entryId]: asRead })).error;
     };
 
     const entry = entries.find((e) => e.id === entryId);
