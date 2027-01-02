@@ -122,3 +122,12 @@ test("管理画面の発注は v2 を読み、承認・取り消し・発注先�
   assert.equal((src.match(/key: ORDER_KEY/g) ?? []).length, 1);
   assert.doesNotMatch(src, /purchase_entries_v1/);
 });
+
+test("仕入の管理画面も v1 を直接読み書きしない（一覧・確定・取り消し・新規登録）", async () => {
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(new URL("../app/routes/app.purchase.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(src, /purchase_entries_v1/);
+  assert.equal((src.match(/readChunkedHistory<PurchaseEntry>\(admin, PURCHASE_HISTORY_KEYS\)/g) ?? []).length, 2);
+  assert.match(src, /addChunkedHistoryEntryFull<PurchaseEntry>\(admin, PURCHASE_HISTORY_KEYS, newEntry\)/);
+  assert.equal((src.match(/const mfError = await savePurchaseEntry\(updated\);/g) ?? []).length, 2);
+});

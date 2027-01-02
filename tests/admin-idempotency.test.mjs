@@ -592,7 +592,8 @@ describe("画面の配線（文の照らし合わせ）", async () => {
     const src = read("app/routes/app.purchase.tsx");
     assert.equal((src.match(/purchaseOpKey\.append\((fd, modalEntry\.id|formData, entryId)\);/g) ?? []).length, 2);
     // 在庫を書いたあとの記録の保存の失敗は uncertain（確定・取り消しの 2 か所）
-    assert.equal((src.match(/const mfError = await metafieldsSetError\(/g) ?? []).length, 2);
+    // 記録は savePurchaseEntry で ID ごとに書く（v2 があれば v2。#232 のあと）
+    assert.equal((src.match(/const mfError = await (metafieldsSetError|savePurchaseEntry)\(/g) ?? []).length, 2);
     assert.doesNotMatch(src, /inventoryAdjustQuantities\(input/);
   });
   it("版は 2026-01 のまま", () => {
