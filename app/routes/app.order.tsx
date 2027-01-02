@@ -27,8 +27,6 @@ import {
 } from "../utils/admin-op-key.server";
 import { useAdminOpKey } from "../utils/use-admin-op-key";
 
-const ORDER_NS = "stock_transfer_pos";
-const ORDER_KEY = "order_request_entries_v1";
 
 // 型定義は app/types.ts に集約。後方互換のため re-export する
 export type { LocationNode, OrderRequestItem, OrderRequestEntry, PurchaseEntry } from "../types";
@@ -336,36 +334,21 @@ export async function loader({ request }: LoaderFunctionArgs) {
     return entry;
   });
 
-  // orderNameを割り当てたエントリがある場合、metafieldに保存する
-  // 名前の書き戻しは前の v1 のときだけ（v2 のときに v1 へ書いても、古い一覧を上書きするだけ）
-  if (needsUpdate && history.source === "v1") {
-    try {
-      const appInstallationId = history.appInstallationId;
-      if (appInstallationId) {
-        await admin.graphql(
-          `#graphql
-            mutation SetOrderEntries($metafields: [MetafieldsSetInput!]!) {
-              metafieldsSet(metafields: $metafields) {
-                metafields { id namespace key }
-                userErrors { field message }
-              }
-            }
-          `,
-          {
-            variables: {
-              metafields: [
-                {
-                  ownerId: appInstallationId,
-                  namespace: ORDER_NS,
-                  key: ORDER_KEY,
-                  type: "json",
-                  value: JSON.stringify(entriesWithOrderName),
-                },
-              ],
-            },
-          }
-        );
+  // orderNameを割り当てたエントリがある場合、その記録だけを保存する（#232 見直し P3）
+  // 前は v1 のときだけ v1 の配列を丸ごと書いていた。v2 の店では名前が残らず、POS にも仕入予定にも #P が出なかった。
+  // v1・v2 とも、名前を付けた ID の記録だけを書く（読んだときから変わっていたら書かない）。失敗しても画面は出す
+  if (needsUpdate) {
+    const named: Record<string, OrderRequestEntry> = {};
+    const asRead: Record<string, OrderRequestEntry> = {};
+    entriesWithOrderName.forEach((entry, i) => {
+      if (orderNameMap.has(entry.id)) {
+        named[entry.id] = entry;
+        asRead[entry.id] = entries[i];
       }
+    });
+    try {
+      const { error } = await replaceChunkedHistoryEntries(admin, ORDER_HISTORY_KEYS, named, asRead);
+      if (error) console.error("Failed to update order entries with orderName:", error);
     } catch (error) {
       console.error("Failed to update order entries with orderName:", error);
     }
@@ -570,10 +553,9 @@ export async function action({ request }: ActionFunctionArgs) {
                   : e
               );
               
-              const appInstallationId = history.appInstallationId;
-              if (appInstallationId) {
-                await saveOrderEntry(updatedEntries);
-              }
+              // 原価・売価の保存（読むだけの操作なので失敗しても明細は返す。前は答えを見ていなかった：#232 見直し P3）
+              const costSaveError = await saveOrderEntry(updatedEntries);
+              if (costSaveError) console.error(`[order loadItems] cost save failed: ${costSaveError}`);
             }
             
             return { entryId, items: itemsWithCostAndPrice };

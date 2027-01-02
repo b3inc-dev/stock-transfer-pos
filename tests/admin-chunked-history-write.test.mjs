@@ -117,10 +117,9 @@ test("管理画面の発注は v2 を読み、承認・取り消し・発注先�
   const src = readFileSync(new URL("../app/routes/app.order.tsx", import.meta.url), "utf8");
   assert.equal((src.match(/readChunkedHistory<OrderRequestEntry>\(admin, ORDER_HISTORY_KEYS\)/g) ?? []).length, 2);
   assert.equal((src.match(/await saveOrderEntry\(updatedEntries\)/g) ?? []).length, 5);
-  assert.match(src, /needsUpdate && history\.source === "v1"/);
   assert.match(src, /addChunkedHistoryEntryFull<PurchaseEntry>\(admin, PURCHASE_HISTORY_KEYS, newPurchase\)/);
-  // v1 へ書くのは、前の形の店で名前を付けるときだけ
-  assert.equal((src.match(/key: ORDER_KEY/g) ?? []).length, 1);
+  // v1 の配列を直接書く所はもう無い（名前を付けるときも ID ごと。#232 見直し P3）
+  assert.doesNotMatch(src, /key: ORDER_KEY/);
   assert.doesNotMatch(src, /purchase_entries_v1/);
 });
 
@@ -167,4 +166,30 @@ test("画面は読んだときの記録を渡して書く（発注・仕入）",
     const src = readFileSync(new URL(`../app/routes/${file}`, import.meta.url), "utf8");
     assert.match(src, new RegExp(`replaceChunkedHistoryEntries\\(admin, ${keys}, \\{ \\[entryId\\]: next \\}, \\{ \\[entryId\\]: asRead \\}\\)`));
   }
+});
+
+test("発注の #P の名前は v2 の店でも、名前を付けた記録だけを書く・原価の保存の答えを見る（#232 見直し P3）", async () => {
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(new URL("../app/routes/app.order.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(src, /needsUpdate && history\.source === "v1"/);
+  assert.match(src, /replaceChunkedHistoryEntries\(admin, ORDER_HISTORY_KEYS, named, asRead\)/);
+  assert.doesNotMatch(src, /order_request_entries_v1/);
+  assert.match(src, /const costSaveError = await saveOrderEntry\(updatedEntries\);/);
+});
+
+test("名前だけを足す置きかえ: 複数の ID を 1 回で、入っていたチャンクだけ", async () => {
+  const f = fakeAdmin({
+    order_request_entries_v2_meta: { chunkSize: 2, chunkCount: 2 },
+    order_request_entries_v2_0: [{ id: "c" }, { id: "b" }],
+    order_request_entries_v2_1: [{ id: "a", orderName: "#P0001" }],
+  });
+  const r = await replaceChunkedHistoryEntries(
+    f.admin,
+    ORDER_HISTORY_KEYS,
+    { b: { id: "b", orderName: "#P0002" }, c: { id: "c", orderName: "#P0003" } },
+    { b: { id: "b" }, c: { id: "c" } },
+  );
+  assert.equal(r.error, null);
+  assert.deepEqual(f.writes, ["order_request_entries_v2_0"]);
+  assert.deepEqual(f.read("order_request_entries_v2_0").map((e) => e.orderName), ["#P0003", "#P0002"]);
 });
