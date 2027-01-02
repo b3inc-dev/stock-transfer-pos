@@ -580,10 +580,10 @@ describe("画面の配線（文の照らし合わせ）", async () => {
   it("発注: 承認で opKey を入れて送る。承認の取り消しで戻した回数を増やす", () => {
     const src = read("app/routes/app.order.tsx");
     assert.match(src, /orderOpKey\.append\(formData, modalEntry\.id\);\n\s*fetcher\.submit/);
-    // Transfer を作ったあとの記録の保存の失敗は uncertain
-    assert.match(src, /metafieldsSetError\(/);
+    // Transfer を作ったあとの記録の保存の失敗は uncertain（記録は saveOrderEntry で ID ごとに書く。#228 のあと）
+    assert.match(src, /const mfError = await (metafieldsSetError|saveOrderEntry)\(/);
     // 承認の取り消し（2 か所）も記録の保存の答えを見る（失敗したのに done にしない）
-    assert.equal((src.match(/const cancelMfError = await metafieldsSetError\(/g) ?? []).length, 2);
+    assert.equal((src.match(/const cancelMfError = await (metafieldsSetError|saveOrderEntry)\(/g) ?? []).length, 2);
     assert.equal((src.match(/if \(cancelMfError\) \{[\s\S]{0,400}?opKeyResult: "uncertain" as const/g) ?? []).length, 2);
     assert.equal((src.match(/idempotencyRevertRound: readRevertRound\(e\.idempotencyRevertRound\) \+ 1/g) ?? []).length, 2);
     assert.doesNotMatch(src, /inventoryTransferCreate(AsReadyToShip)?\(input/);
@@ -592,7 +592,8 @@ describe("画面の配線（文の照らし合わせ）", async () => {
     const src = read("app/routes/app.purchase.tsx");
     assert.equal((src.match(/purchaseOpKey\.append\((fd, modalEntry\.id|formData, entryId)\);/g) ?? []).length, 2);
     // 在庫を書いたあとの記録の保存の失敗は uncertain（確定・取り消しの 2 か所）
-    assert.equal((src.match(/const mfError = await metafieldsSetError\(/g) ?? []).length, 2);
+    // 記録は savePurchaseEntry で ID ごとに書く（v2 があれば v2。#232 のあと）
+    assert.equal((src.match(/const mfError = await (metafieldsSetError|savePurchaseEntry)\(/g) ?? []).length, 2);
     assert.doesNotMatch(src, /inventoryAdjustQuantities\(input/);
   });
   it("版は 2026-01 のまま", () => {

@@ -17,16 +17,19 @@ import {
   ADMIN_UNCERTAIN_MESSAGE,
   adminRecordSaveFailedMessage,
   buildAdminIdempotency,
-  metafieldsSetError,
   readAdminOpKey,
   type AdminOpKeyInput,
 } from "../utils/admin-op-key.server";
 import { useAdminOpKey } from "../utils/use-admin-op-key";
+import {
+  PURCHASE_HISTORY_KEYS,
+  addChunkedHistoryEntryFull,
+  readChunkedHistory,
+  replaceChunkedHistoryEntries,
+} from "../utils/chunked-history.server";
 
 import { ProductAddMethodTabs, ProductCandidateList, ProductCandidateRow, downloadProductCsvTemplate } from "../components/product-add-parts";
 
-const PURCHASE_NS = "stock_transfer_pos";
-const PURCHASE_KEY = "purchase_entries_v1";
 
 // 仕入履歴CSV列（設定の「仕入履歴CSV出力項目設定」と一致）
 const PURCHASE_CSV_COLUMN_IDS = [
@@ -212,7 +215,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
     // ショップのタイムゾーンを取得
     const shopTimezone = await getShopTimezone(admin);
 
-  const [locResp, appResp, settingsResp] = await Promise.all([
+  const [locResp, history, settingsResp] = await Promise.all([
     admin.graphql(
       `#graphql
         query Locations($first: Int!) {
@@ -221,16 +224,8 @@ export async function loader({ request }: LoaderFunctionArgs) {
       `,
       { variables: { first: 250 } }
     ),
-    admin.graphql(
-      `#graphql
-        query PurchaseEntries {
-          currentAppInstallation {
-            id
-            metafield(namespace: "${PURCHASE_NS}", key: "${PURCHASE_KEY}") { value }
-          }
-        }
-      `
-    ),
+    // 仕入の記録は v2（POS が今書いている形）があればそれを、無ければ前の v1 を読む（app/utils/chunked-history.server.ts）
+    readChunkedHistory<PurchaseEntry>(admin, PURCHASE_HISTORY_KEYS),
     admin.graphql(
       `#graphql
         query Settings {
@@ -244,20 +239,10 @@ export async function loader({ request }: LoaderFunctionArgs) {
   ]);
 
   const locData = await locResp.json();
-  const appData = await appResp.json();
   const settingsData = await settingsResp.json();
   const locations: LocationNode[] = locData?.data?.locations?.nodes ?? [];
 
-  let entries: PurchaseEntry[] = [];
-  const raw = appData?.data?.currentAppInstallation?.metafield?.value;
-  if (typeof raw === "string" && raw) {
-    try {
-      const parsed = JSON.parse(raw);
-      entries = Array.isArray(parsed) ? parsed : [];
-    } catch {
-      entries = [];
-    }
-  }
+  const entries: PurchaseEntry[] = history.entries;
 
   // 仕入先マスタ・配送業者マスタ・CSV出力項目（設定から取得）
   let suppliers: Array<{ id: string; name: string; code?: string }> = [];
@@ -342,28 +327,17 @@ export async function action({ request }: ActionFunctionArgs) {
     // 在庫を書く操作（確定・取り消し）の opKey・opRound（docs/IDEMPOTENT_MIGRATION.md 4.6 の M。仕入れ 1 件ごと）
     const adminOp = readAdminOpKey(formData);
 
-    const appResp = await admin.graphql(
-      `#graphql
-        query PurchaseEntries {
-          currentAppInstallation {
-            id
-            metafield(namespace: "${PURCHASE_NS}", key: "${PURCHASE_KEY}") { value }
-          }
-        }
-      `
-    );
-
-    const appData = await appResp.json();
-    const raw = appData?.data?.currentAppInstallation?.metafield?.value;
-    let entries: PurchaseEntry[] = [];
-    if (typeof raw === "string" && raw) {
-      try {
-        const parsed = JSON.parse(raw);
-        entries = Array.isArray(parsed) ? parsed : [];
-      } catch {
-        entries = [];
-      }
-    }
+    // 仕入の記録は v2（POS が書いている形）があればそれを、無ければ前の v1 を読む（app/utils/chunked-history.server.ts）
+    const history = await readChunkedHistory<PurchaseEntry>(admin, PURCHASE_HISTORY_KEYS);
+    const entries: PurchaseEntry[] = history.entries;
+    // 書くときは、その ID の記録が入っているチャンクだけ（v1 の店では前と同じく v1）。保存できなければ文を返す
+    const savePurchaseEntry = async (updated: PurchaseEntry[]): Promise<string | null> => {
+      const next = updated.find((e) => e.id === entryId);
+      if (!next) return "記録が見つかりません";
+      // 読んだときの記録と今の記録がちがえば書かない（ほかの端末で変わった。#232 見直し P2）
+      const asRead = entries.find((e) => e.id === entryId);
+      return (await replaceChunkedHistoryEntries(admin, PURCHASE_HISTORY_KEYS, { [entryId]: next }, { [entryId]: asRead })).error;
+    };
 
     // SKU からバリアント情報を取得（新規仕入の商品追加用）
     if (intent === "resolveSku") {
@@ -654,32 +628,9 @@ export async function action({ request }: ActionFunctionArgs) {
         status: "pending",
         createdAt: new Date().toISOString(),
       };
-      const appInstallationId = appData?.data?.currentAppInstallation?.id;
-      if (!appInstallationId) return { error: "アプリインストールIDが取得できません" };
-      const updated = [newEntry, ...entries];
-      await admin.graphql(
-        `#graphql
-          mutation SetPurchaseEntries($metafields: [MetafieldsSetInput!]!) {
-            metafieldsSet(metafields: $metafields) {
-              metafields { id namespace key }
-              userErrors { field message }
-            }
-          }
-        `,
-        {
-          variables: {
-            metafields: [
-              {
-                ownerId: appInstallationId,
-                namespace: PURCHASE_NS,
-                key: PURCHASE_KEY,
-                type: "json",
-                value: JSON.stringify(updated),
-              },
-            ],
-          },
-        }
-      );
+      // 新しい記録を足す（v2 は先頭に足して書き直す・v1 は前と同じ v1。前は保存の失敗を見ていなかった）
+      const { error: saveError } = await addChunkedHistoryEntryFull<PurchaseEntry>(admin, PURCHASE_HISTORY_KEYS, newEntry);
+      if (saveError) return { error: adminRecordSaveFailedMessage(saveError) };
       return { ok: true, purchaseId: id, purchaseName, revalidate: true };
     }
 
@@ -773,36 +724,8 @@ export async function action({ request }: ActionFunctionArgs) {
           ? { ...e, status: "received" as const, receivedAt: now }
           : e
       );
-      const appInstallationId = appData?.data?.currentAppInstallation?.id;
-      if (!appInstallationId) {
-        return { error: "アプリインストールIDが取得できません", opKeyResult: "uncertain" as const, opKey: adminOp.opKey };
-      }
       // 在庫を書いたあとの記録の保存。失敗したら uncertain（opKey を変えない。押し直すと同じキー → Shopify は書かず、記録だけ書き直す）
-      const mfError = await metafieldsSetError(() =>
-        admin.graphql(
-          `#graphql
-            mutation SetPurchaseEntries($metafields: [MetafieldsSetInput!]!) {
-              metafieldsSet(metafields: $metafields) {
-                metafields { id namespace key }
-                userErrors { field message }
-              }
-            }
-          `,
-          {
-            variables: {
-              metafields: [
-                {
-                  ownerId: appInstallationId,
-                  namespace: PURCHASE_NS,
-                  key: PURCHASE_KEY,
-                  type: "json",
-                  value: JSON.stringify(updated),
-                },
-              ],
-            },
-          }
-        )
-      );
+      const mfError = await savePurchaseEntry(updated);
       if (mfError) {
         console.error(`[purchase ${intent}] metafieldsSet failed after inventory write: ${mfError}`);
         return { error: adminRecordSaveFailedMessage(mfError), opKeyResult: "uncertain" as const, opKey: adminOp.opKey };
@@ -835,36 +758,8 @@ export async function action({ request }: ActionFunctionArgs) {
             }
           : e
       );
-      const appInstallationId = appData?.data?.currentAppInstallation?.id;
-      if (!appInstallationId) {
-        return { error: "アプリインストールIDが取得できません", opKeyResult: "uncertain" as const, opKey: adminOp.opKey };
-      }
       // 在庫を書いたあとの記録の保存。失敗したら uncertain（opKey を変えない。押し直すと同じキー → Shopify は書かず、記録だけ書き直す）
-      const mfError = await metafieldsSetError(() =>
-        admin.graphql(
-          `#graphql
-            mutation SetPurchaseEntries($metafields: [MetafieldsSetInput!]!) {
-              metafieldsSet(metafields: $metafields) {
-                metafields { id namespace key }
-                userErrors { field message }
-              }
-            }
-          `,
-          {
-            variables: {
-              metafields: [
-                {
-                  ownerId: appInstallationId,
-                  namespace: PURCHASE_NS,
-                  key: PURCHASE_KEY,
-                  type: "json",
-                  value: JSON.stringify(updated),
-                },
-              ],
-            },
-          }
-        )
-      );
+      const mfError = await savePurchaseEntry(updated);
       if (mfError) {
         console.error(`[purchase ${intent}] metafieldsSet failed after inventory write: ${mfError}`);
         return { error: adminRecordSaveFailedMessage(mfError), opKeyResult: "uncertain" as const, opKey: adminOp.opKey };
