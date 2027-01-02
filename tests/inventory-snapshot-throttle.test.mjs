@@ -50,3 +50,33 @@ test("待つ時間: cost が無ければ 2・4・8 秒…（最大 30 秒）。T
   assert.equal(isThrottledGraphqlResponse({ errors: [{ message: "x" }] }), false);
   assert.equal(isThrottledGraphqlResponse(page([], null)), false);
 });
+
+// #233 の見直し P2: 最後の保存は userErrors しか見ていなかった（errors で保存されていないのに「Auto-saved」と残りえた）
+import { saveSnapshotsForDate } from "../app/utils/inventory-snapshot.ts";
+const saved = { data: { metafieldsSet: { metafields: [{ id: "m" }], userErrors: [] } } };
+const snap = (date) => ({ date, locationId: "L1", locationName: "店", totalQuantity: 1, totalRetailValue: 1, totalCompareAtPriceValue: 1, totalCostValue: 1 });
+
+test("保存: THROTTLED は待って送り直し、その日付だけを入れかえて保存する", async () => {
+  const admin = fakeAdmin([throttled, saved]);
+  const waits = [];
+  const r = await saveSnapshotsForDate(admin, "gid://shopify/Shop/1", { version: 1, snapshots: [snap("2027-01-01"), snap("2027-01-02")] }, [snap("2027-01-02")], "2027-01-02", async (ms) => waits.push(ms));
+  assert.deepEqual(r.userErrors, []);
+  assert.equal(admin.calls.length, 2);
+  assert.deepEqual(waits, [10_500]);
+  const value = JSON.parse(admin.calls[1].metafields[0].value);
+  assert.deepEqual(value.snapshots.map((s) => s.date), ["2027-01-01", "2027-01-02"]);
+});
+
+test("保存: 送り直しても THROTTLED・ほかの errors は投げる（「保存した」と残さない）", async () => {
+  const stuck = fakeAdmin(Array.from({ length: SNAPSHOT_THROTTLE_RETRIES + 1 }, () => throttled));
+  await assert.rejects(saveSnapshotsForDate(stuck, "s", { version: 1, snapshots: [] }, [], "2027-01-02", async () => {}), /Throttled/);
+  assert.equal(stuck.calls.length, SNAPSHOT_THROTTLE_RETRIES + 1);
+  const denied = fakeAdmin([{ errors: [{ message: "Internal error" }] }]);
+  await assert.rejects(saveSnapshotsForDate(denied, "s", { version: 1, snapshots: [] }, [], "2027-01-02", async () => { throw new Error("待たない"); }), /Internal error/);
+});
+
+test("保存: userErrors は前と同じく返す", async () => {
+  const admin = fakeAdmin([{ data: { metafieldsSet: { userErrors: [{ message: "too big" }] } } }]);
+  const r = await saveSnapshotsForDate(admin, "s", { version: 1, snapshots: [] }, [], "2027-01-02", async () => {});
+  assert.deepEqual(r.userErrors.map((e) => e.message), ["too big"]);
+});

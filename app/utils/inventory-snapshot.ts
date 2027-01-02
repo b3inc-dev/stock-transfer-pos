@@ -140,6 +140,28 @@ export const SNAPSHOT_THROTTLE_RETRIES = 5;
 
 const defaultSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
+/** 1 回送り、THROTTLED なら待って同じ文を送り直す（SNAPSHOT_THROTTLE_RETRIES 回まで）。最後の答えを返す */
+async function requestJsonWithThrottleRetry(
+  admin: { request: AdminRequest },
+  data: string,
+  variables: Record<string, unknown> | undefined,
+  sleep: (ms: number) => Promise<void>,
+  label: string
+): ReturnType<typeof requestJson> {
+  let answer = await requestJson(admin, data, variables);
+  for (let attempt = 1; isThrottledGraphqlResponse(answer) && attempt <= SNAPSHOT_THROTTLE_RETRIES; attempt++) {
+    const wait = throttleWaitMs(answer, attempt);
+    console.warn(`[inventory-snapshot] THROTTLED（${label}）: ${wait}ms 待って送り直します（${attempt}/${SNAPSHOT_THROTTLE_RETRIES}）`);
+    await sleep(wait);
+    answer = await requestJson(admin, data, variables);
+  }
+  return answer;
+}
+
+function graphqlErrorsMessage(errors: unknown): string {
+  return Array.isArray(errors) ? errors.map((e: { message?: string }) => e?.message ?? String(e)).join(", ") : String(errors);
+}
+
 /**
  * 全在庫アイテムをページング取得。
  * 1/2 0:00 の日次の写しが「Throttled」で止まり、その日の写しが欠けた（1/1）。
@@ -154,14 +176,8 @@ export async function fetchAllInventoryItems(
   let hasNextPage = true;
   let cursor: string | null = null;
   while (hasNextPage) {
-    let data = await requestJson(admin, INVENTORY_ITEMS_QUERY, { first: pageSize, after: cursor });
-    for (let attempt = 1; isThrottledGraphqlResponse(data) && attempt <= SNAPSHOT_THROTTLE_RETRIES; attempt++) {
-      const wait = throttleWaitMs(data, attempt);
-      console.warn(`[inventory-snapshot] THROTTLED: ${wait}ms 待って同じページを送り直します（${attempt}/${SNAPSHOT_THROTTLE_RETRIES}）`);
-      await sleep(wait);
-      data = await requestJson(admin, INVENTORY_ITEMS_QUERY, { first: pageSize, after: cursor });
-    }
-    if (data?.errors) throw new Error(Array.isArray(data.errors) ? data.errors.map((e: { message?: string }) => e?.message ?? String(e)).join(", ") : String(data.errors));
+    const data = await requestJsonWithThrottleRetry(admin, INVENTORY_ITEMS_QUERY, { first: pageSize, after: cursor }, sleep, "在庫のページ");
+    if (data?.errors) throw new Error(graphqlErrorsMessage(data.errors));
     const edges = data?.data?.inventoryItems?.edges ?? [];
     const nodes = edges.map((e: { node: unknown }) => e.node);
     allItems.push(...nodes);
@@ -237,13 +253,18 @@ export async function getSavedSnapshots(admin: { request: AdminRequest }): Promi
   return { shopId, shopName, shopTimezone, savedSnapshots };
 }
 
-/** 指定日付のスナップショットをマージして Metafield に保存 */
+/**
+ * 指定日付のスナップショットをマージして Metafield に保存。
+ * 前は userErrors しか見ておらず、errors（THROTTLED など）で保存されていないのに「Auto-saved」と残りえた（#233 の見直し P2）。
+ * THROTTLED は待って送り直し、それでも errors があれば投げる（呼ぶ側の catch で失敗として残る）。
+ */
 export async function saveSnapshotsForDate(
   admin: { request: AdminRequest },
   shopId: string,
   savedSnapshots: InventorySnapshotsData,
   newSnapshots: DailyInventorySnapshot[],
-  dateToReplace: string
+  dateToReplace: string,
+  sleep: (ms: number) => Promise<void> = defaultSleep
 ): Promise<{ userErrors: Array<{ field?: string; message: string }> }> {
   const updated = savedSnapshots.snapshots.filter((s) => s.date !== dateToReplace);
   // スナップショットに更新時刻を設定
@@ -253,7 +274,7 @@ export async function saveSnapshotsForDate(
     updatedAt: now,
   }));
   updated.push(...snapshotsWithTimestamp);
-  const data = await requestJson(admin, SAVE_SNAPSHOTS_MUTATION, {
+  const data = await requestJsonWithThrottleRetry(admin, SAVE_SNAPSHOTS_MUTATION, {
     metafields: [
       {
         ownerId: shopId,
@@ -263,7 +284,8 @@ export async function saveSnapshotsForDate(
         value: JSON.stringify({ version: 1, snapshots: updated }),
       },
     ],
-  });
+  }, sleep, "保存");
+  if (data?.errors) throw new Error(graphqlErrorsMessage(data.errors));
   const userErrors = data?.data?.metafieldsSet?.userErrors ?? [];
   return { userErrors };
 }
