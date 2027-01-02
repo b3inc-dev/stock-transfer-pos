@@ -112,16 +112,55 @@ async function requestJson(admin: { request: AdminRequest }, data: string, varia
   return typeof res?.json === "function" ? await res.json() : res;
 }
 
-/** 全在庫アイテムをページング取得 */
+/** GraphQL の答えが「使いすぎで断られた」（THROTTLED）か。HTTP は 200 のまま errors に入るので、429/503 の送り直しでは拾えない */
+export function isThrottledGraphqlResponse(data: unknown): boolean {
+  const errors = (data as { errors?: unknown })?.errors;
+  if (!Array.isArray(errors)) return false;
+  return errors.some((e: { message?: string; extensions?: { code?: string } }) => e?.extensions?.code === "THROTTLED" || /throttled/i.test(String(e?.message ?? "")));
+}
+
+/**
+ * THROTTLED のときに待つ時間（ミリ秒）。答えの extensions.cost から、足りない分が戻るまでの時間を出す。
+ * 分からないときは 2 秒・4 秒・8 秒…（attempt は 1 から）。最大 30 秒。
+ */
+export function throttleWaitMs(data: unknown, attempt: number): number {
+  const cost = (data as { extensions?: { cost?: { requestedQueryCost?: number; throttleStatus?: { currentlyAvailable?: number; restoreRate?: number } } } })
+    ?.extensions?.cost;
+  const need = Number(cost?.requestedQueryCost);
+  const have = Number(cost?.throttleStatus?.currentlyAvailable);
+  const rate = Number(cost?.throttleStatus?.restoreRate);
+  if (Number.isFinite(need) && Number.isFinite(have) && Number.isFinite(rate) && rate > 0) {
+    return Math.min(30_000, Math.max(1_000, Math.ceil(((need - have) / rate) * 1000) + 500));
+  }
+  return Math.min(30_000, 1_000 * 2 ** attempt);
+}
+
+/** THROTTLED を待って送り直す回数（1 ページごと） */
+export const SNAPSHOT_THROTTLE_RETRIES = 5;
+
+const defaultSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/**
+ * 全在庫アイテムをページング取得。
+ * 1/2 0:00 の日次の写しが「Throttled」で止まり、その日の写しが欠けた（1/1）。
+ * THROTTLED は同じページを待ってから送り直す（5 回まで）。ほかのエラーは前と同じく投げる。
+ */
 export async function fetchAllInventoryItems(
   admin: { request: AdminRequest },
-  pageSize: number = 250
+  pageSize: number = 250,
+  sleep: (ms: number) => Promise<void> = defaultSleep
 ): Promise<unknown[]> {
   const allItems: unknown[] = [];
   let hasNextPage = true;
   let cursor: string | null = null;
   while (hasNextPage) {
-    const data = await requestJson(admin, INVENTORY_ITEMS_QUERY, { first: pageSize, after: cursor });
+    let data = await requestJson(admin, INVENTORY_ITEMS_QUERY, { first: pageSize, after: cursor });
+    for (let attempt = 1; isThrottledGraphqlResponse(data) && attempt <= SNAPSHOT_THROTTLE_RETRIES; attempt++) {
+      const wait = throttleWaitMs(data, attempt);
+      console.warn(`[inventory-snapshot] THROTTLED: ${wait}ms 待って同じページを送り直します（${attempt}/${SNAPSHOT_THROTTLE_RETRIES}）`);
+      await sleep(wait);
+      data = await requestJson(admin, INVENTORY_ITEMS_QUERY, { first: pageSize, after: cursor });
+    }
     if (data?.errors) throw new Error(Array.isArray(data.errors) ? data.errors.map((e: { message?: string }) => e?.message ?? String(e)).join(", ") : String(data.errors));
     const edges = data?.data?.inventoryItems?.edges ?? [];
     const nodes = edges.map((e: { node: unknown }) => e.node);
