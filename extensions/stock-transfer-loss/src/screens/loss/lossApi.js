@@ -4,7 +4,7 @@ import {
   removeInventoryItemsFromCacheMap,
 } from "../../../../common/variantCacheFreshness.js";
 import { buildVariantSearchQuery } from "../../../../common/variantSearch.js";
-import { buildHistoryFirstPage, historyFirstPageFields, parseHistoryChunkValue, updateHistoryEntryById } from "../../../../common/chunkedHistory.js";
+import { appendHistoryEntry, buildHistoryFirstPage, historyFirstPageFields, parseHistoryChunkValue, updateHistoryEntryById } from "../../../../common/chunkedHistory.js";
 const LOSS_NS = "stock_transfer_pos";
 const LOSS_KEY = "loss_entries_v1";
 const SHOPIFY = globalThis?.shopify ?? {};
@@ -685,44 +685,6 @@ export async function writeLossEntries(entries) {
   }
 }
 
-const LOSS_CHUNK_QUERY = `query LossChunkWithOwner($key: String!) { currentAppInstallation { id metafield(namespace: "${LOSS_NS}", key: $key) { value } } }`;
-const LOSS_SET_MUTATION = `mutation SetLossPart($metafields: [MetafieldsSetInput!]!) { metafieldsSet(metafields: $metafields) { metafields { id } userErrors { field message } } }`;
-
-function parseLossChunk(raw) {
-  try {
-    const arr = JSON.parse(raw ?? "[]");
-    return Array.isArray(arr) ? arr : [];
-  } catch {
-    return [];
-  }
-}
-
-async function readLossChunkWithOwner(key) {
-  const d = await graphql(LOSS_CHUNK_QUERY, { key });
-  return { ownerId: d?.currentAppInstallation?.id ?? null, entries: parseLossChunk(d?.currentAppInstallation?.metafield?.value) };
-}
-
-async function setLossMetafields(metafields) {
-  const res = await graphql(LOSS_SET_MUTATION, { metafields });
-  const errs = res?.metafieldsSet?.userErrors ?? [];
-  if (errs.length) throw new Error(errs.map((e) => e.message).join(" / "));
-}
-
-/** 目次に totalCount が無い前の形の件数：全部書き直しで詰めてあるので、最後のチャンク以外は chunkSize ずつ */
-async function countLossEntriesWithoutTotal(manifest, newestEntries) {
-  const n = manifest.chunkCount;
-  if (n <= 0) return 0;
-  if (n === 1) return newestEntries.length;
-  if (!manifest.order) {
-    const { entries: last } = await readLossChunkWithOwner(lossChunkKeyAt(manifest, n - 1));
-    return (n - 1) * manifest.chunkSize + last.length;
-  }
-  // order があるのに totalCount が無い目次は作らないが、念のため全部数える
-  let total = newestEntries.length;
-  for (let i = 1; i < n; i++) total += (await readLossChunkWithOwner(lossChunkKeyAt(manifest, i))).entries.length;
-  return total;
-}
-
 /**
  * ロスの記録を 1 件足す。読むのは目次・いちばん新しいチャンク（とき々最後のチャンク）、書くのは目次とチャンク 1 つだけ
  * （12/31 まで確定のたびに全部を読んで全部を書き直し、件数が増えて 20 秒で切れていた）。
@@ -730,45 +692,18 @@ async function countLossEntriesWithoutTotal(manifest, newestEntries) {
  * lossName（#L0001）は付けて返す。
  */
 export async function addLossEntry(entry) {
-  const id = String(entry?.id ?? "").trim();
-  let manifest = await readLossManifest();
-  if (!manifest) {
-    await migrateLossV1ToV2();
-    manifest = await readLossManifest();
-  }
-  if (!manifest) throw new Error("ロスの履歴の目次が読めません");
-  const chunkSize = Math.max(1, Math.floor(Number(manifest.chunkSize) || LOSS_CHUNK_SIZE_DEFAULT));
-  const chunkCount = manifest.chunkCount;
-  const order = Array.from({ length: chunkCount }, (_, i) => (manifest.order ? manifest.order[i] : i));
-  const newestKey = chunkCount > 0 ? lossChunkKeyAt(manifest, 0) : `${LOSS_V2_CHUNK_PREFIX}0`;
-  const { ownerId, entries: newest } = await readLossChunkWithOwner(newestKey);
-  if (!ownerId) throw new Error("currentAppInstallation.id が取得できません");
-  if (id) {
-    const already = newest.find((e) => String(e?.id ?? "").trim() === id);
-    if (already) return { entry: already, added: false };
-  }
-  const total = Number.isInteger(manifest.totalCount) ? manifest.totalCount : await countLossEntriesWithoutTotal(manifest, newest);
-  const saved = { ...entry, lossName: `#L${String(total + 1).padStart(4, "0")}` };
-  let nextManifest;
-  let chunkKey;
-  let chunkValue;
-  if (chunkCount > 0 && newest.length < chunkSize) {
-    nextManifest = { chunkSize, chunkCount, order, totalCount: total + 1 };
-    chunkKey = newestKey;
-    chunkValue = [saved, ...newest];
-  } else {
-    // いっぱい（または空の目次）：新しいキー番号のチャンクを作って先頭に置く。前のチャンクは書き直さない
-    const nextNo = order.length ? Math.max(...order) + 1 : 0;
-    nextManifest = { chunkSize, chunkCount: chunkCount + 1, order: [nextNo, ...order], totalCount: total + 1 };
-    chunkKey = `${LOSS_V2_CHUNK_PREFIX}${nextNo}`;
-    chunkValue = [saved];
-  }
-  // 1 回の metafieldsSet でチャンクと目次をいっしょに書く
-  await setLossMetafields([
-    { ownerId, namespace: LOSS_NS, key: chunkKey, type: "json", value: JSON.stringify(chunkValue) },
-    { ownerId, namespace: LOSS_NS, key: LOSS_V2_META_KEY, type: "json", value: JSON.stringify(nextManifest) },
-  ]);
-  return { entry: saved, added: true };
+  // 調整・発注と同じ部品（目次と先頭のチャンクだけ・compareDigest で別の端末とぶつかったら読み直す）
+  return appendHistoryEntry({
+    graphql,
+    ns: LOSS_NS,
+    metaKey: LOSS_V2_META_KEY,
+    chunkPrefix: LOSS_V2_CHUNK_PREFIX,
+    readManifest: readLossManifest,
+    migrate: migrateLossV1ToV2,
+    entry,
+    defaultChunkSize: LOSS_CHUNK_SIZE_DEFAULT,
+    nameFor: (total) => ({ lossName: `#L${String(total + 1).padStart(4, "0")}` }),
+  });
 }
 
 /**
