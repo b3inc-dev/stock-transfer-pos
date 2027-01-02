@@ -63,3 +63,59 @@ export function planBackfill({ manifest, chunkPrefix, v1Entries, v2Chunks, id })
     nextManifest: { chunkSize: m.chunkSize, chunkCount: m.chunkCount + 1, order: [nextNo, ...m.order], totalCount: total + 1 },
   };
 }
+
+/** 種類ごとの名前の項目と、POS が次の記録に付ける名前の頭（#L0001 など。totalCount＋1 で付ける） */
+export const NAME_RULES = {
+  loss: { field: "lossName", prefix: "#L" },
+  adjustment: { field: "adjustmentName", prefix: "#A" },
+  order: { field: "orderName", prefix: null },
+  purchase: { field: "purchaseName", prefix: null },
+};
+
+/**
+ * 足したら POS の次の番号がどう変わるか（#236 見直し P3①）。
+ * POS は次の記録に「totalCount＋1」の番号を付けるので、1 件足すと次の番号が 1 つ進む（1 つ飛ぶように見える）。
+ */
+export function nextNameChange(kind, plan, v2Chunks, manifest) {
+  const rule = NAME_RULES[kind];
+  const m = normalizeManifest(manifest);
+  const before = m && Number.isInteger(m.totalCount) ? m.totalCount : v2Chunks.reduce((n, c) => n + c.entries.length, 0);
+  const after = plan?.nextManifest?.totalCount ?? before;
+  const fmt = (total) => (rule?.prefix ? `${rule.prefix}${String(total + 1).padStart(4, "0")}` : null);
+  return { totalBefore: before, totalAfter: after, nextNameBefore: fmt(before), nextNameAfter: fmt(after) };
+}
+
+/** v2 に、同じ名前（#L0016 など）で ID がちがう記録があるか（#236 見直し P3②。あれば書く前に止める） */
+export function sameNameOthers(kind, entry, v2Chunks) {
+  const field = NAME_RULES[kind]?.field;
+  const name = String(entry?.[field] ?? "").trim();
+  if (!field || !name) return [];
+  const id = String(entry?.id ?? "").trim();
+  return v2Chunks.flatMap((c) => c.entries.filter((e) => String(e?.[field] ?? "").trim() === name && String(e?.id ?? "").trim() !== id));
+}
+
+/**
+ * 書く直前に読み直した目次・入れる先のチャンクを、最初に読んだときと比べ、書く中身を組み立てる（#236 見直し P2）。
+ * - 目次が変わっていた → 書かない
+ * - 入れる先が今あるチャンク: 中身が変わっていた → 書かない
+ * - 入れる先が新しいチャンク: そのキーにもう値がある → 書かない
+ * 書けるときは metafields（チャンクと目次。今あるものには compareDigest を付ける）を返す。
+ * first: { metaValue, chunkValue }（最初に読んだ値。新しいチャンクなら chunkValue は null）
+ * now: { metaValue, metaDigest, chunkValue, chunkDigest }（書く直前に読んだ値と印）
+ */
+export function buildBackfillWrite({ plan, ownerId, namespace, metaKey, first, now }) {
+  if (now.metaValue !== first.metaValue) return { ok: false, reason: "目次が読んだときから変わりました（書きません。もう一度、読むだけから）" };
+  if (plan.isNewChunk) {
+    if (now.chunkValue != null) return { ok: false, reason: `新しいチャンクのキー ${plan.chunkKey} にもう値があります（書きません）` };
+  } else if (now.chunkValue !== first.chunkValue) {
+    return { ok: false, reason: "入れる先のチャンクが読んだときから変わりました（書きません。もう一度、読むだけから）" };
+  }
+  const withDigest = (m, digest) => (digest ? { ...m, compareDigest: digest } : m);
+  return {
+    ok: true,
+    metafields: [
+      withDigest({ ownerId, namespace, key: plan.chunkKey, type: "json", value: JSON.stringify(plan.chunkValue) }, plan.isNewChunk ? null : now.chunkDigest),
+      withDigest({ ownerId, namespace, key: metaKey, type: "json", value: JSON.stringify(plan.nextManifest) }, now.metaDigest),
+    ],
+  };
+}

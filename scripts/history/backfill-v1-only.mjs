@@ -9,7 +9,7 @@
 //   node scripts/history/backfill-v1-only.mjs <shop>.myshopify.com <loss|adjustment|order|purchase> [--id <ID>] [--apply]
 import { PrismaClient } from "@prisma/client";
 import { HISTORY_KINDS, chunkKeysFromManifest } from "./compare-plan.mjs";
-import { planBackfill } from "./backfill-plan.mjs";
+import { buildBackfillWrite, nextNameChange, planBackfill, sameNameOthers } from "./backfill-plan.mjs";
 
 const NS = "stock_transfer_pos";
 const API_VERSION = "2026-01";
@@ -99,28 +99,37 @@ try {
   console.log(`\n足す予定: ${brief(plan.entry)}`);
   console.log(`入れる先: ${plan.chunkKey}（${plan.isNewChunk ? "新しいチャンク" : `今 ${plan.chunkValue.length - 1} 件 → ${plan.chunkValue.length} 件`}）`);
   console.log(`目次: ${JSON.stringify({ chunkCount: plan.nextManifest.chunkCount, totalCount: plan.nextManifest.totalCount, orderHead: plan.nextManifest.order.slice(0, 3) })}`);
+  const names = nextNameChange(kind, plan, first.chunks, first.meta.value);
+  console.log(`件数（totalCount）: 今 ${names.totalBefore} → 足したあと ${names.totalAfter}`);
+  if (names.nextNameBefore) console.log(`POS の次の番号: 足さなければ ${names.nextNameBefore} → 足したあと ${names.nextNameAfter}（1 つ進みます）`);
+  const clash = sameNameOthers(kind, plan.entry, first.chunks);
+  if (clash.length) {
+    console.log(`\n注意: v2 に同じ名前で ID がちがう記録が ${clash.length} 件あります（書きません。連絡帳へ）`);
+    for (const e of clash) console.log(`  同じ名前: ${brief(e)}`);
+    process.exit(2);
+  }
+  console.log("同じ名前で ID がちがう記録: v2 にはありません");
   if (!apply) {
     console.log("\n読むだけで終わりました（書き込みはしていません）。書くときは T さんの承認のあと、--apply を付けてもう一度。");
     process.exit(0);
   }
 
-  // 書く直前に読み直す。目次・入れる先のチャンクが読んだときから変わっていたら書かない
+  // 書く直前に読み直す。目次・入れる先のチャンクが読んだときから変わっていたら書かない（backfill-plan.mjs の buildBackfillWrite）
   const metaNow = await readCell(metaKey);
   const chunkNow = await readCell(plan.chunkKey);
   const chunkBefore = first.chunks.find((c) => c.key === plan.chunkKey);
-  if (metaNow.value !== first.meta.value) throw new Error("目次が読んだときから変わりました（書きません。もう一度、読むだけから）");
-  if (plan.isNewChunk ? chunkNow.value != null : chunkNow.value !== chunkBefore?.value) {
-    throw new Error("入れる先のチャンクが読んだときから変わりました（書きません。もう一度、読むだけから）");
-  }
-  const withDigest = (m, digest) => (digest ? { ...m, compareDigest: digest } : m);
+  const write = buildBackfillWrite({
+    plan,
+    ownerId: first.ownerId,
+    namespace: NS,
+    metaKey,
+    first: { metaValue: first.meta.value, chunkValue: plan.isNewChunk ? null : chunkBefore?.value ?? null },
+    now: { metaValue: metaNow.value, metaDigest: metaNow.digest, chunkValue: chunkNow.value, chunkDigest: chunkNow.digest },
+  });
+  if (!write.ok) throw new Error(write.reason);
   const d = await gql(
     `mutation HistoryBackfillSet($metafields: [MetafieldsSetInput!]!) { metafieldsSet(metafields: $metafields) { metafields { key } userErrors { field message code } } }`,
-    {
-      metafields: [
-        withDigest({ ownerId: first.ownerId, namespace: NS, key: plan.chunkKey, type: "json", value: JSON.stringify(plan.chunkValue) }, plan.isNewChunk ? null : chunkNow.digest),
-        withDigest({ ownerId: first.ownerId, namespace: NS, key: metaKey, type: "json", value: JSON.stringify(plan.nextManifest) }, metaNow.digest),
-      ],
-    },
+    { metafields: write.metafields },
   );
   const errs = d?.metafieldsSet?.userErrors ?? [];
   if (errs.length) throw new Error(`書けませんでした（何も変わっていません）: ${errs.map((x) => `${x.code ?? ""} ${x.message}`).join(" / ")}`);
