@@ -210,6 +210,9 @@ class StaleHistoryError extends Error {}
 export const HISTORY_CHANGED_MESSAGE = "ほかの端末でこの記録が変わりました。画面を読み込み直してから、もう一度お試しください";
 class ChangedHistoryError extends Error {}
 
+// 1 回の metafieldsSet は 25 件まで。25 件を超えると分けて送るので、あとの回で失敗すると前の回の分だけが書かれる
+// （印でぶつかりを止められるのも、それぞれの回の中だけ）。全部を書き直すのはチャンクが 24 を超えるとき
+// （仕入で 2,400 件ほど）だけなので、今は残す（#232 見直し P3）。
 async function setMetafieldsChecked(admin: AdminGraphql, metafields: MetafieldInput[]): Promise<void> {
   for (let off = 0; off < metafields.length; off += 25) {
     const resp = await admin.graphql(
